@@ -181,7 +181,9 @@ you can ask *how* documents relate, not just which are similar:
 distill digest --model gemma4:12b
 
 # Read one doc's typed relations as chains (structure, not prose).
-distill graph DOC-7 --json
+# A slug is TYPE-ID uppercased: a doc added with the default type is GENERAL-7,
+# one added with --type spec is SPEC-7. Search output carries it.
+distill graph GENERAL-7 --json
 ```
 
 Use this to surface supersession ("is this note obsoleted by a newer one?") and
@@ -190,10 +192,37 @@ confirmed. `distilld` runs the same pass continuously as a daemon.
 
 ---
 
+## Phase 7 — Retrieval regression (optional)
+
+When a base is load-bearing, pin *what it retrieves* against a golden set, so a
+re-ingest, a chunk-size change, or a digester pass can't quietly degrade it:
+
+```bash
+distill eval --golden set.json --mode fts --json
+# {"hit_at_k":1,"k":5,"mrr":0.5,"queries":1}
+```
+
+The set is an **object**, not a bare array — a top-level array fails with
+`cannot unmarshal array into Go value of type knowledge.EvalSet`. `k` defaults
+to 5 (the cutoff for hit@k), and `expect` holds slugs:
+
+```json
+{"k": 5, "queries": [{"query": "how do I ingest a site", "expect": ["GENERAL-3"]}]}
+```
+
+`--mode` evaluates the exact configuration you actually search with, so measure
+the mode you ship: an `fts` score says nothing about a `vec` deployment. Two
+numbers come back — `hit_at_k` (fraction of queries with an expected slug in
+the top k) and `mrr` (mean reciprocal rank of the first expected hit, so a hit
+demoted from rank 1 to rank 2 shows up as a drop even while hit@k stays 1.0).
+
+---
+
 ## Golden Rule
 
 ```
-init (once) → add (notes + files as you learn things) → search (before re-deriving anything)
+init (once) → add (notes + files as you learn things)
+  → suggest (look up the real term) → search (before re-deriving anything)
 ```
 
 Treat the knowledge base as cheaper than re-reading files or re-running
