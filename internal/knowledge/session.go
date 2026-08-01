@@ -20,9 +20,11 @@ type SessionTurn struct {
 	Text      string
 	Timestamp int64  // unix seconds, parsed from the record's ISO-8601 timestamp
 	UUID      string // the record's uuid (stable provenance handle)
+	SessionID string // the conversation this turn belongs to
 	GitBranch string
 	Model     string // assistant records only
-	Cwd       string
+	Cwd       string // working directory the session ran in (yields the repo name)
+	Author    string // who the transcript belongs to; set by the caller, not in the file
 }
 
 // rawSessionRecord is the subset of a transcript line we care about. The file
@@ -32,6 +34,7 @@ type rawSessionRecord struct {
 	Type      string         `json:"type"`
 	Timestamp string         `json:"timestamp"`
 	UUID      string         `json:"uuid"`
+	SessionID string         `json:"sessionId"`
 	GitBranch string         `json:"gitBranch"`
 	Cwd       string         `json:"cwd"`
 	Message   *rawSessionMsg `json:"message"`
@@ -124,7 +127,10 @@ func parseSessionLine(b []byte) ([]SessionTurn, error) {
 	}
 
 	ts := parseSessionTime(rec.Timestamp)
-	base := SessionTurn{Timestamp: ts, UUID: rec.UUID, GitBranch: rec.GitBranch, Cwd: rec.Cwd}
+	base := SessionTurn{
+		Timestamp: ts, UUID: rec.UUID, SessionID: rec.SessionID,
+		GitBranch: rec.GitBranch, Cwd: rec.Cwd,
+	}
 
 	// Content is polymorphic: a bare string, or an array of typed blocks.
 	var asString string
@@ -228,9 +234,24 @@ func (t SessionTurn) Metadata() string {
 	if t.UUID != "" {
 		m["uuid"] = t.UUID
 	}
+	if t.SessionID != "" {
+		m["session_id"] = t.SessionID
+	}
 	if t.GitBranch != "" {
 		m["git_branch"] = t.GitBranch
 		m["topic"] = t.GitBranch // branch doubles as a coarse topic facet
+	}
+	// The repo is what disambiguates a branch: two projects both have a `main`,
+	// and without this a corpus built from several projects' transcripts silently
+	// merges them into one indistinguishable pile.
+	if t.Cwd != "" {
+		m["cwd"] = t.Cwd
+		if r := RepoFromCwd(t.Cwd); r != "" {
+			m["repo"] = r
+		}
+	}
+	if t.Author != "" {
+		m["author"] = t.Author
 	}
 	if t.Model != "" {
 		m["model"] = t.Model
@@ -243,6 +264,22 @@ func (t SessionTurn) Metadata() string {
 	m["role_tags"] = t.Kind
 	b, _ := json.Marshal(m)
 	return string(b)
+}
+
+// RepoFromCwd reduces a session's working directory to the project name — the
+// last path segment. Transcripts are written on whatever machine ran the
+// session, so both separators are handled regardless of the host OS reading
+// them (filepath.Base alone would not split "G:\DEV\repo" on Linux).
+func RepoFromCwd(cwd string) string {
+	s := strings.TrimRight(strings.TrimSpace(cwd), `/\`)
+	if i := strings.LastIndexAny(s, `/\`); i >= 0 {
+		s = s[i+1:]
+	}
+	// A bare drive ("G:") or root is not a project name.
+	if s == "" || strings.HasSuffix(s, ":") {
+		return ""
+	}
+	return s
 }
 
 // parseSessionTime parses the transcript's ISO-8601 timestamp to unix seconds,

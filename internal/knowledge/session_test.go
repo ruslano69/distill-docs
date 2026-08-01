@@ -125,3 +125,77 @@ func TestAddAt_HistoricalCreatedAt(t *testing.T) {
 		t.Errorf("createdAt=0 should default to now, got %d", got)
 	}
 }
+
+// TestSessionTurn_MetadataProvenance covers the fields that make a transcript
+// corpus attributable: which conversation a turn came from, which project (the
+// discriminator a bare branch name lacks — every repo has a "main"), and whose
+// expertise it is.
+func TestSessionTurn_MetadataProvenance(t *testing.T) {
+	turn := SessionTurn{
+		Kind: "assistant", UUID: "x", SessionID: "sess-42",
+		GitBranch: "main", Cwd: `G:\DEV\Go\distill-docs`, Author: "ruslan",
+	}
+	m := turn.Metadata()
+	for _, want := range []string{
+		`"session_id":"sess-42"`,
+		`"repo":"distill-docs"`,
+		`"author":"ruslan"`,
+		`"cwd":`,
+	} {
+		if !strings.Contains(m, want) {
+			t.Errorf("metadata missing %q in %s", want, m)
+		}
+	}
+
+	// Absent provenance stays absent rather than landing as empty strings that
+	// would make a filter match everything.
+	bare := SessionTurn{Kind: "user"}.Metadata()
+	for _, unwanted := range []string{"session_id", "repo", "author", "cwd"} {
+		if strings.Contains(bare, unwanted) {
+			t.Errorf("bare turn should omit %q, got %s", unwanted, bare)
+		}
+	}
+}
+
+// TestParseSession_CarriesSessionID proves the id is read off the transcript
+// records themselves, so an import needs no out-of-band knowledge of which
+// conversation the file holds.
+func TestParseSession_CarriesSessionID(t *testing.T) {
+	const tr = `{"type":"user","timestamp":"2026-07-18T10:00:00.000Z","uuid":"u1","sessionId":"abc-123","gitBranch":"main","cwd":"/srv/proj","message":{"role":"user","content":"hi"}}`
+	turns, err := ParseSessionBytes([]byte(tr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(turns) != 1 {
+		t.Fatalf("want 1 turn, got %d", len(turns))
+	}
+	if turns[0].SessionID != "abc-123" {
+		t.Errorf("SessionID = %q, want abc-123", turns[0].SessionID)
+	}
+	if turns[0].Cwd != "/srv/proj" {
+		t.Errorf("Cwd = %q, want /srv/proj", turns[0].Cwd)
+	}
+}
+
+// TestRepoFromCwd pins the path reduction across host conventions: a transcript
+// is written wherever the session ran, so a Windows path must still yield a repo
+// name when the corpus is built on Linux, and vice versa.
+func TestRepoFromCwd(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{`G:\DEV\Go\distill-docs`, "distill-docs"},
+		{`G:\DEV\Go\distill-docs\`, "distill-docs"},
+		{"/home/ruslan/src/funcfinder", "funcfinder"},
+		{"/home/ruslan/src/funcfinder/", "funcfinder"},
+		{"  /srv/proj  ", "proj"},
+		{"proj", "proj"},
+		{"", ""},
+		{"/", ""},
+		{`G:`, ""},
+		{`G:\`, ""},
+	}
+	for _, tc := range tests {
+		if got := RepoFromCwd(tc.in); got != tc.want {
+			t.Errorf("RepoFromCwd(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
