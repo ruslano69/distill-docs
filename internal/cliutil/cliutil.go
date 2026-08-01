@@ -7,8 +7,11 @@ package cliutil
 
 import (
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
+
+	"github.com/ruslano69/distill-docs/internal/knowledge"
 )
 
 // SplitPositionalFlag pulls the first bare (non-flag) token out of args and
@@ -65,4 +68,22 @@ func Truncate(s string, n int) string {
 		return s
 	}
 	return s[:n-3] + "..."
+}
+
+// PrintTerms renders a vocabulary suggestion table — one term per line with its
+// document frequency, occurrence count, and IDF — marking the terms whose IDF is
+// below the weak-key floor, i.e. the ones that match so much of the corpus they
+// lead away from the answer.
+//
+// Both `distill suggest` (local knowledge base) and `distill-server suggest`
+// (published release) print through here so the two front-doors to the corpus
+// vocabulary can't drift in layout or in what they call weak.
+func PrintTerms(out io.Writer, terms []knowledge.Term) {
+	for _, t := range terms {
+		mark := ""
+		if t.Weak() {
+			mark = "  ← weak key (too common)"
+		}
+		fmt.Fprintf(out, "  %-24s docs=%-5d count=%-5d idf=%.2f%s\n", t.Term, t.Docs, t.Count, t.IDF, mark)
+	}
 }

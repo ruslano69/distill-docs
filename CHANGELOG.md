@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased — vocabulary parity across all read surfaces
+
+`suggest` — the FTS-vocabulary front-door (which terms *actually* exist to
+search for, with IDF marking the ones too common to be useful keys) — existed
+in `internal/knowledge` and was reachable from the `distill-server` CLI and the
+MCP `suggest_terms` tool, but was missing from the other two ways in. The
+capability is now uniform:
+
+- **`distill suggest`** — the local knowledge base gains the command it never
+  had, with the same flags as the server side (`--prefix`, `--relative-to`,
+  `--numbers`, `--limit`, `--json`). No schema change was needed: `docs_vocab`
+  is created by the shared schema, so every existing local corpus already
+  carries its vocabulary.
+- **`GET /suggest`** — the HTTP read-server gains the endpoint
+  (`?prefix=&limit=&relative_to=&numbers=`), so a plain HTTP client can take
+  the cheap probing step *before* `/search`, as MCP callers already could.
+  Readonly like every other route.
+- **`cliutil.PrintTerms`** — the suggestion table (frequencies, IDF, and the
+  `← weak key` marker) now has exactly one implementation, shared by both
+  CLIs, continuing the anti-duplication work from the CLI/graph collapse.
+
+Tests cover both new surfaces against a mixed EN/RU fixture: frequency
+ordering, weak-key flagging, the pure-digit filter (off by default, opt-in),
+partition-relative IDF correcting cross-language dilution, limit clamping and
+validation, and the readonly contract for the new route. `/suggest` is
+exercised against a *published release*, which also pins that `docs_vocab`
+survives `VACUUM INTO`.
+
 ## Unreleased — code review fixes (security, correctness, performance)
 
 A code review flagged 9 findings; verified each against the actual code

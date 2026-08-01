@@ -113,6 +113,21 @@ assistant` recalls *what* was answered. Real timestamps are preserved, so
 
 ## Phase 4 — Search
 
+**Before guessing a keyword, look one up.** `suggest` reads the corpus's own
+FTS vocabulary, so you search words that are actually in the index instead of
+words you assumed — decisive on inflected languages (`сорт` → `сортировки`,
+`сортируемого`) and on niche APIs whose terms you can't know:
+
+```bash
+distill suggest --prefix "<first letters>" --json
+distill suggest --prefix "<p>" --relative-to <type> --json   # IDF within one partition
+```
+
+Each term comes back with `docs`, `count`, and `idf`. **Prefer high IDF**: a
+term below ~1.4 matches more than a quarter of the corpus and will flood the
+results (plain output marks these `← weak key`). Pure-digit tokens are hidden
+unless you pass `--numbers`.
+
 ```bash
 # Keyword search (fast, no embedding needed)
 distill search --query "<keywords>" --mode fts --limit 5 --json

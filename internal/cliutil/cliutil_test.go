@@ -1,8 +1,12 @@
 package cliutil
 
 import (
+	"bytes"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/ruslano69/distill-docs/internal/knowledge"
 )
 
 func TestSplitPositionalFlag(t *testing.T) {
@@ -63,5 +67,41 @@ func TestTruncate(t *testing.T) {
 	got := Truncate(long, 20)
 	if len(got) != 20 || got[17:] != "..." {
 		t.Errorf("Truncate(_, 20) = %q (len %d), want 20 bytes ending in ...", got, len(got))
+	}
+}
+
+// TestPrintTerms pins the shared suggestion table: one line per term carrying
+// its frequencies and IDF, with the weak-key marker on — and only on — terms
+// below the IDF floor.
+func TestPrintTerms(t *testing.T) {
+	var buf bytes.Buffer
+	PrintTerms(&buf, []knowledge.Term{
+		{Term: "sortable", Docs: 3, Count: 3, IDF: 0.51}, // below WeakKeyIDF
+		{Term: "ascending", Docs: 1, Count: 1, IDF: 1.61},
+	})
+	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want one line per term, got %q", buf.String())
+	}
+	if !strings.Contains(lines[0], "sortable") || !strings.Contains(lines[0], "weak key") {
+		t.Errorf("weak term line = %q, want the weak-key marker", lines[0])
+	}
+	if strings.Contains(lines[1], "weak key") {
+		t.Errorf("sharp term line = %q, should carry no marker", lines[1])
+	}
+	for _, want := range []string{"docs=1", "count=1", "idf=1.61"} {
+		if !strings.Contains(lines[1], want) {
+			t.Errorf("line %q missing %s", lines[1], want)
+		}
+	}
+}
+
+// TestPrintTerms_Empty proves an empty vocabulary prints nothing rather than a
+// stray header or blank line, so callers can compose the output freely.
+func TestPrintTerms_Empty(t *testing.T) {
+	var buf bytes.Buffer
+	PrintTerms(&buf, nil)
+	if buf.Len() != 0 {
+		t.Errorf("empty terms printed %q, want nothing", buf.String())
 	}
 }

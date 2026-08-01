@@ -32,6 +32,10 @@ distill-server suggest --prefix "hash" --limit 15
 distill-server suggest --prefix "fingerprint" --limit 15
 ```
 
+The same probe is available on every read surface — MCP tool `suggest_terms`,
+HTTP `GET /suggest?prefix=hash&limit=15` (plus `&relative_to=<type>` and
+`&numbers=true`), and `distill suggest` against a local knowledge base.
+
 Run it for **several candidate stems at once**, not just your first guess.
 The corpus's own vocabulary — not your assumption of what it should be called —
 is the source of truth. In the crypto-hash example, `hash` existed but was

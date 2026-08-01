@@ -764,13 +764,7 @@ func runSuggest(s *truth.Store, args []string) {
 	}
 	fmt.Fprintf(os.Stderr, "# %d terms matching %q* in %s  (IDF relative to %s; higher = sharper key)\n",
 		len(terms), *prefix, filepath.Base(path), scope)
-	for _, t := range terms {
-		mark := ""
-		if t.Weak() {
-			mark = "  ← weak key (too common)"
-		}
-		fmt.Printf("  %-24s docs=%-5d count=%-5d idf=%.2f%s\n", t.Term, t.Docs, t.Count, t.IDF, mark)
-	}
+	cliutil.PrintTerms(os.Stdout, terms)
 }
 
 // runRead is the "read the full page/chunk range" primitive from
@@ -1037,7 +1031,7 @@ Readonly (grounding):
   context     --role <tag> [--channel <c> --limit N]   (role-scoped view of the same corpus — FR-9)
   diff        --from <ref> --to <ref>   (added/removed/changed documents between two releases or channels — FR-18)
   serve       --addr <a> --channel stable|testing [--pool N --lite]   (async TCP read-server, hot-swaps on channel repoint)
-  serve-http  --addr <a> --channel stable|testing [--pool N]   (HTTP/JSON read-server — FR-20; GET /search /read /context /graph /releases /channels /healthz)
+  serve-http  --addr <a> --channel stable|testing [--pool N]   (HTTP/JSON read-server — FR-20; GET /search /suggest /read /context /graph /releases /channels /healthz)
   mcp         (MCP server over stdio — first-class interface for LLM agents)
   releases    [--json]
   channels    [--json]

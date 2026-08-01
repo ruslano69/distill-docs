@@ -44,7 +44,7 @@ func main() {
 	// Collect args up to (not including) the action word.
 	var preAction, postAction []string
 	foundAction := false
-	actions := map[string]bool{"init": true, "add": true, "search": true, "count": true, "eval": true, "digest": true, "graph": true, "config": true}
+	actions := map[string]bool{"init": true, "add": true, "search": true, "suggest": true, "count": true, "eval": true, "digest": true, "graph": true, "config": true}
 	for i, a := range os.Args[1:] {
 		if actions[a] {
 			preAction = os.Args[1 : i+1]
@@ -70,6 +70,8 @@ func main() {
 		runAdd(*dbPath, postAction)
 	case "search":
 		runSearch(*dbPath, postAction)
+	case "suggest":
+		runSuggest(*dbPath, postAction)
 	case "count":
 		runCount(*dbPath, postAction)
 	case "eval":
@@ -606,6 +608,52 @@ func runSearch(dbPath string, args []string) {
 	printResults(results, *jsonOut)
 }
 
+// runSuggest is the vocabulary front-door for the local knowledge base: it
+// answers "which terms actually exist to search for" from the FTS index's own
+// dictionary, so a caller looks up the corpus's real (and, in inflected
+// languages, unguessable) forms instead of guessing a keyword and getting zero
+// hits. The release-side twin is `distill-server suggest`; both read the same
+// docs_vocab view created by the shared schema.
+func runSuggest(dbPath string, args []string) {
+	fs := flag.NewFlagSet("suggest", flag.ExitOnError)
+	prefix := fs.String("prefix", "", "term prefix — the vocabulary front-door for FTS (required)")
+	relativeTo := fs.String("relative-to", "", "compute IDF relative to a partition (a doc type, e.g. reference_ru) instead of the whole corpus")
+	numbers := fs.Bool("numbers", false, "include pure-digit tokens (page/line numbers), off by default as they are useless keys")
+	limit := fs.Int("limit", 20, "max terms")
+	jsonOut := fs.Bool("json", false, "output JSON")
+	fs.Parse(args)
+
+	if *prefix == "" {
+		fatalf("--prefix required")
+	}
+	db, err := knowledge.Open(dbPath)
+	if err != nil {
+		fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	var terms []knowledge.Term
+	if *relativeTo != "" {
+		terms, err = knowledge.SuggestRelativeTo(db, *prefix, *relativeTo, *limit, *numbers)
+	} else {
+		terms, err = knowledge.Suggest(db, *prefix, *limit, *numbers)
+	}
+	if err != nil {
+		fatalf("suggest: %v", err)
+	}
+	if *jsonOut {
+		json.NewEncoder(os.Stdout).Encode(terms)
+		return
+	}
+	scope := "corpus"
+	if *relativeTo != "" {
+		scope = "partition " + *relativeTo
+	}
+	fmt.Fprintf(os.Stderr, "# %d terms matching %q* in %s  (IDF relative to %s; higher = sharper key)\n",
+		len(terms), *prefix, filepath.Base(dbPath), scope)
+	cliutil.PrintTerms(os.Stdout, terms)
+}
+
 func runCount(dbPath string, args []string) {
 	fs := flag.NewFlagSet("count", flag.ExitOnError)
 	jsonOut := fs.Bool("json", false, "output JSON")
@@ -792,6 +840,7 @@ Actions:
   init    Create or verify the knowledge base
   add     Add a document
   search  Search documents
+  suggest Look up which terms actually exist in the FTS vocabulary (+IDF) before searching
   count   Print total document count
   config  Set/print per-corpus ingest defaults (chunk-size/overlap/type/author/strip-runes)
   digest  Build the L2 typed knowledge graph (LLM classifies kNN neighbors)
@@ -803,6 +852,7 @@ Usage:
   distill [--db <path>] add    --file <path.txt|md|pdf>  [--type <t>] [--chunk-size N] [--chunk-overlap N] [--embed-model <m>] [--json]
   distill [--db <path>] add    --url  <https://...>      [--type <t>] [--chunk-size N] [--max-pages N] [--embed-model <m>] [--json]
   distill [--db <path>] search --query <q>               [--embedding <floats> | --embed-model <m>] [--mode fts|vec|hybrid|regex] [--type --topic --role] [--recency-window --recency-weight --priority-weight --pinned-boost --role-affinity --exclude-superseded] [--limit N] [--json]
+  distill [--db <path>] suggest --prefix <p>              [--relative-to <type>] [--numbers] [--limit N] [--json]   (FTS vocabulary + IDF; pure-digit tokens filtered unless --numbers)
   distill [--db <path>] count  [--json]
   distill [--db <path>] config [--chunk-size --chunk-overlap --type --author --strip-runes]   (per-corpus ingest defaults; no flags = print; add flags override)
   distill [--db <path>] eval   --golden <set.json>       [--mode fts|vec|hybrid] [--embed-model <m>] [--json]   (retrieval regression: hit@k + MRR)
