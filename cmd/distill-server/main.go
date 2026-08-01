@@ -189,6 +189,7 @@ func runDigestServer(s *truth.Store, args []string) {
 	minConf := fs.Float64("min-confidence", 0.5, "drop proposed edges below this confidence")
 	limit := fs.Int("limit", 0, "stop after classifying this many pairs (0 = all)")
 	rebuildKNN := fs.Bool("rebuild-knn", true, "rebuild the kNN geometry before digesting")
+	partition := fs.String("partition", "", "only pair documents sharing this metadata field (e.g. repo) — keeps a mixed corpus from relating unrelated projects")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	fs.Parse(args)
 
@@ -206,7 +207,7 @@ func runDigestServer(s *truth.Store, args []string) {
 		fmt.Fprintf(os.Stderr, "digesting the write-log with %s (k=%d, min-confidence=%.2f)…\n", *model, *k, *minConf)
 	}
 	rep, err := digest.Run(context.Background(), db, client, digest.Options{
-		K: *k, MinConfidence: *minConf, EnsureKNN: *rebuildKNN, Limit: *limit,
+		K: *k, MinConfidence: *minConf, EnsureKNN: *rebuildKNN, Limit: *limit, Partition: *partition,
 	})
 	if err != nil {
 		fatalf("digest: %v", err)
@@ -1019,7 +1020,7 @@ Rewrite (truth flows in):
   prune       --keep <n>   (retain the newest N releases, delete the rest — channel-pinned releases are never pruned — FR-15)
   set-channel --name stable|testing --release <ver>
   config      [--chunk-size --chunk-overlap --strip-runes --type --role-tags --author --source-version]   (per-corpus ingest defaults; no flags = print current; ingest flags override)
-  digest      --model <ollama> [--k --min-confidence --limit --rebuild-knn]   (build the L2 typed knowledge graph over the write-log; publish bakes it into a release)
+  digest      --model <ollama> [--k --min-confidence --limit --rebuild-knn --partition <meta-field>]   (build the L2 typed knowledge graph over the write-log; publish bakes it into a release)
 
 Readonly (grounding):
   search      --query <q> [--channel stable|testing|unstable|<ver>] [--mode --embedding --limit --graph N --cluster]

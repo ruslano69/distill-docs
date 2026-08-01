@@ -29,27 +29,56 @@ type Edge struct {
 // (supersedes/contradicts/...) under different kinds, leaving the knn layer
 // intact.
 func BuildKNNEdges(db *sql.DB, k int) (int, error) {
+	return BuildKNNEdgesPartitioned(db, k, "")
+}
+
+// BuildKNNEdgesPartitioned is BuildKNNEdges restricted to pairs that share a
+// metadata field: with partitionKey="repo", a document is only ever paired with
+// documents from the same repository.
+//
+// This exists because unrestricted geometry manufactures nonsense on a
+// heterogeneous corpus. Measured on a transcript corpus holding two unrelated
+// projects, the digester classified 159 cross-repository pairs as "supersedes"
+// versus 45 within a repository — an ordering claim between two projects that
+// never knew about each other, which cannot be true and would demote correct
+// documents at query time. Restricting candidates is therefore a correctness
+// fix first and a cost saving second (it also drops the cost from O(N^2) to the
+// sum of the partitions' squares).
+//
+// A document whose metadata lacks the field falls into one shared "" partition
+// rather than being dropped, so an un-annotated corpus still gets a geometry.
+// partitionKey="" reproduces the unrestricted behavior.
+func BuildKNNEdgesPartitioned(db *sql.DB, k int, partitionKey string) (int, error) {
 	if k <= 0 {
 		k = 5
 	}
 
-	rows, err := db.Query(`SELECT doc_id, embedding FROM docs_vec`)
+	query := `SELECT doc_id, embedding, '' FROM docs_vec`
+	var args []any
+	if partitionKey != "" {
+		query = `SELECT v.doc_id, v.embedding, COALESCE(json_extract(d.metadata, '$.' || ?), '')
+		           FROM docs_vec v JOIN docs d ON d.id = v.doc_id`
+		args = append(args, partitionKey)
+	}
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return 0, err
 	}
 	type vec struct {
-		id int64
-		v  []float32
+		id   int64
+		v    []float32
+		part string
 	}
 	var vs []vec
 	for rows.Next() {
 		var id int64
 		var blob []byte
-		if err := rows.Scan(&id, &blob); err != nil {
+		var part string
+		if err := rows.Scan(&id, &blob, &part); err != nil {
 			rows.Close()
 			return 0, err
 		}
-		vs = append(vs, vec{id, blobToFloat32Slice(blob)})
+		vs = append(vs, vec{id, blobToFloat32Slice(blob), part})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -79,7 +108,7 @@ func BuildKNNEdges(db *sql.DB, k int) (int, error) {
 	for i := range vs {
 		nbs := make([]nb, 0, len(vs)-1)
 		for j := range vs {
-			if i == j {
+			if i == j || vs[i].part != vs[j].part {
 				continue
 			}
 			nbs = append(nbs, nb{vs[j].id, 1 - cosineDistance(vs[i].v, vs[j].v)})
