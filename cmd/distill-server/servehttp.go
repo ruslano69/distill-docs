@@ -167,6 +167,45 @@ func (s *server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, results)
 }
 
+// handleSuggest exposes the corpus vocabulary of the served release — the HTTP
+// face of the CLI `suggest` command and the MCP `suggest_terms` tool. It is the
+// step *before* /search: a client reads which terms the index actually holds
+// (with their IDF) instead of guessing a keyword, so all three read surfaces
+// offer the same cheap front-door to grounding.
+func (s *server) handleSuggest(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	prefix := q.Get("prefix")
+	if prefix == "" {
+		httpError(w, http.StatusBadRequest, "prefix is required")
+		return
+	}
+	limit, err := clampLimit(q.Get("limit"), 20)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	relativeTo := q.Get("relative_to")
+	includeNumbers := q.Get("numbers") == "true"
+
+	db := s.cur.Load().db
+	var terms []knowledge.Term
+	if relativeTo != "" {
+		terms, err = knowledge.SuggestRelativeTo(db, prefix, relativeTo, limit, includeNumbers)
+	} else {
+		terms, err = knowledge.Suggest(db, prefix, limit, includeNumbers)
+	}
+	if err != nil {
+		// A prefix with no partition and a release published before docs_vocab
+		// existed are both client-visible conditions, not node faults, but they
+		// are indistinguishable here without string-matching the error; 500 keeps
+		// the message intact rather than mislabeling either one.
+		httpError(w, http.StatusInternalServerError, "suggest: %v", err)
+		return
+	}
+	s.served.Add(1)
+	writeJSON(w, http.StatusOK, terms)
+}
+
 // handleRead returns the contiguous id-context..id+context neighborhood of a
 // chunk — the HTTP face of the CLI `read --id --context` primitive.
 func (s *server) handleRead(w http.ResponseWriter, r *http.Request) {
@@ -305,6 +344,7 @@ func (s *server) routes() http.Handler {
 	}
 	get("/healthz", s.handleHealthz)
 	get("/search", s.handleSearch)
+	get("/suggest", s.handleSuggest)
 	get("/read", s.handleRead)
 	get("/context", s.handleContext)
 	get("/graph", s.handleGraph)
@@ -343,7 +383,7 @@ func runServeHTTP(s *truth.Store, embc *embed.Client, args []string) {
 	}
 	fmt.Fprintf(os.Stderr, "http read-server on %s serving channel %q @ release %s (pool=%d)\n",
 		*addr, *channel, rel.version, *pool)
-	fmt.Fprintf(os.Stderr, "  GET /search?q=...&mode=hybrid&limit=10  /read?id=N&context=K  /context?role=R  /releases  /channels  /healthz\n")
+	fmt.Fprintf(os.Stderr, "  GET /search?q=...&mode=hybrid&limit=10  /suggest?prefix=P  /read?id=N&context=K  /context?role=R  /releases  /channels  /healthz\n")
 
 	if err := httpSrv.ListenAndServe(); err != nil {
 		fatalf("http serve: %v", err)

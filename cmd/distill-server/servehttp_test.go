@@ -163,6 +163,146 @@ func TestHTTPGraph(t *testing.T) {
 	}
 }
 
+// newSuggestReadServer publishes a release whose corpus is built for vocabulary
+// probing: an EN and a RU partition, a term that saturates one partition, and a
+// pure-digit token — so /suggest's filtering and partition-relative IDF are
+// exercised against a served release, not a write-log.
+func newSuggestReadServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := truth.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+
+	wl, err := knowledge.Open(store.WriteLogPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := []struct{ title, content, typ string }{
+		{"Sorting overview", "sortable records sort ascending 374", "reference_en"},
+		{"Sorting keys", "sortable records and keys 374", "reference_en"},
+		{"Sorting merge", "sortable merge strategy 374", "reference_en"},
+		{"Сортировка", "сортировка данных сортируемого набора", "reference_ru"},
+		{"Данные", "структура данных и хранение", "reference_ru"},
+	}
+	for _, d := range docs {
+		if _, err := knowledge.Add(wl, d.title, d.content, d.typ, "{}", nil); err != nil {
+			t.Fatalf("add %q: %v", d.title, err)
+		}
+	}
+	wl.Close()
+
+	if _, err := store.Publish("2026.07", "first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetChannel(truth.ChannelStable, "2026.07"); err != nil {
+		t.Fatal(err)
+	}
+	srv := &server{store: store, channel: truth.ChannelStable, poolSize: 4, embc: embed.New("", "")}
+	rel, err := srv.openRelease()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.cur.Store(rel)
+	t.Cleanup(func() { rel.db.Close() })
+	ts := httptest.NewServer(srv.routes())
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// TestHTTPSuggest proves the vocabulary survives publish (docs_vocab rides into
+// the release via VACUUM INTO) and that the endpoint returns the corpus's real
+// terms with document frequency and IDF.
+func TestHTTPSuggest(t *testing.T) {
+	ts := newSuggestReadServer(t)
+	var terms []knowledge.Term
+	if code := getJSON(t, ts.URL+"/suggest?prefix=sort", &terms); code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", code)
+	}
+	byTerm := map[string]knowledge.Term{}
+	for _, tm := range terms {
+		byTerm[tm.Term] = tm
+	}
+	sortable, ok := byTerm["sortable"]
+	if !ok {
+		t.Fatalf("released vocabulary lost 'sortable': %+v", terms)
+	}
+	if sortable.Docs != 3 || !sortable.Weak() {
+		t.Errorf("sortable = %+v, want docs=3 and weak (3 of 5 docs)", sortable)
+	}
+	if asc, ok := byTerm["ascending"]; ok && asc.Weak() {
+		t.Errorf("ascending (1 of 5 docs) should be a sharp key, idf=%.2f", asc.IDF)
+	}
+	// Frequency-ordered, most common first.
+	if len(terms) > 1 && terms[0].Count < terms[len(terms)-1].Count {
+		t.Errorf("terms are not frequency-ordered: %+v", terms)
+	}
+}
+
+// TestHTTPSuggestNumbers pins the pure-digit filter: off by default, opt-in via
+// ?numbers=true for value lookups.
+func TestHTTPSuggestNumbers(t *testing.T) {
+	ts := newSuggestReadServer(t)
+	var filtered []knowledge.Term
+	if code := getJSON(t, ts.URL+"/suggest?prefix=37", &filtered); code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", code)
+	}
+	if len(filtered) != 0 {
+		t.Errorf("pure-digit tokens should be filtered by default, got %+v", filtered)
+	}
+
+	var included []knowledge.Term
+	getJSON(t, ts.URL+"/suggest?prefix=37&numbers=true", &included)
+	if len(included) != 1 || included[0].Term != "374" {
+		t.Errorf("numbers=true should surface 374, got %+v", included)
+	}
+}
+
+// TestHTTPSuggestRelativeTo proves ?relative_to= recomputes IDF against one
+// partition, correcting the dilution a mixed-language release causes.
+func TestHTTPSuggestRelativeTo(t *testing.T) {
+	ts := newSuggestReadServer(t)
+	var global, part []knowledge.Term
+	getJSON(t, ts.URL+"/suggest?prefix=данн", &global)
+	if code := getJSON(t, ts.URL+"/suggest?prefix=данн&relative_to=reference_ru", &part); code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", code)
+	}
+	if len(global) == 0 || len(part) == 0 {
+		t.Fatalf("suggest lost 'данных': global=%+v partition=%+v", global, part)
+	}
+	if part[0].IDF >= global[0].IDF {
+		t.Errorf("partition IDF %.2f should be below global %.2f (dilution corrected)", part[0].IDF, global[0].IDF)
+	}
+	if !part[0].Weak() {
+		t.Errorf("данных saturates the RU partition and should read weak there, idf=%.2f", part[0].IDF)
+	}
+
+	// An unknown partition is a real error, not a silent empty list.
+	if code := getJSON(t, ts.URL+"/suggest?prefix=данн&relative_to=nosuchtype", nil); code == http.StatusOK {
+		t.Errorf("unknown partition status = %d, want non-200", code)
+	}
+}
+
+func TestHTTPSuggestValidation(t *testing.T) {
+	ts := newSuggestReadServer(t)
+	cases := []struct {
+		url  string
+		want int
+	}{
+		{"/suggest", http.StatusBadRequest}, // no prefix
+		{"/suggest?prefix=sort&limit=abc", http.StatusBadRequest},
+		{"/suggest?prefix=sort&limit=0", http.StatusBadRequest},
+		{"/suggest?prefix=sort&limit=99999", http.StatusOK}, // clamped, not rejected
+	}
+	for _, c := range cases {
+		if code := getJSON(t, ts.URL+c.url, nil); code != c.want {
+			t.Errorf("GET %s: status = %d, want %d", c.url, code, c.want)
+		}
+	}
+}
+
 func TestHTTPSearchModes(t *testing.T) {
 	ts := newTestReadServer(t)
 	// fts mode works without an embedder; hybrid degrades to FTS the same way.
@@ -260,7 +400,7 @@ func TestHTTPReleasesAndChannels(t *testing.T) {
 // write verb on any route. Every mutation lives on the writer/CLI/MCP side.
 func TestHTTPReadonlyContract(t *testing.T) {
 	ts := newTestReadServer(t)
-	for _, path := range []string{"/search", "/read", "/context", "/releases", "/channels", "/healthz"} {
+	for _, path := range []string{"/search", "/suggest", "/read", "/context", "/releases", "/channels", "/healthz"} {
 		resp, err := http.Post(ts.URL+path, "application/json", nil)
 		if err != nil {
 			t.Fatalf("POST %s: %v", path, err)
