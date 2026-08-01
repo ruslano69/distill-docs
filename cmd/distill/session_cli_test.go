@@ -40,7 +40,7 @@ func TestRunAddSession_EndToEnd(t *testing.T) {
 	defer db.Close()
 
 	out := captureStdoutSession(t, func() {
-		runAddSession(db, embed.New("", ""), tr, knowledge.ChunkOpts{MaxRunes: 800, OverlapRunes: 80}, true)
+		runAddSession(db, embed.New("", ""), tr, knowledge.ChunkOpts{MaxRunes: 800, OverlapRunes: 80}, "ruslan", true)
 	})
 	var rep struct {
 		Docs   int            `json:"docs"`
@@ -65,6 +65,14 @@ func TestRunAddSession_EndToEnd(t *testing.T) {
 	as, _ := knowledge.Search(db, knowledge.SearchOpts{Query: "design", Mode: "fts", Prefix: true, Limit: 5, Filter: knowledge.Filter{Type: "assistant"}})
 	if len(as) != 0 {
 		t.Errorf("assistant scope should exclude thinking-only content, got %d", len(as))
+	}
+
+	// Authorship comes from the caller (the transcript has none) and reaches the
+	// generated author column, so a shared corpus can attribute a turn.
+	var author string
+	db.QueryRow(`SELECT author FROM docs WHERE type='user'`).Scan(&author)
+	if author != "ruslan" {
+		t.Errorf("author = %q, want ruslan on every session doc", author)
 	}
 
 	// Historical timestamp preserved on created_at (not import time).

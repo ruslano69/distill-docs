@@ -449,7 +449,9 @@ func runAdd(dbPath string, args []string) {
 	}
 
 	if *session != "" {
-		runAddSession(db, ec, *session, chunkOpts, *jsonOut)
+		// aut, not *author: the corpus-level author setting applies to a session
+		// import exactly as it does to a file ingest.
+		runAddSession(db, ec, *session, chunkOpts, aut, *jsonOut)
 		return
 	}
 
@@ -478,10 +480,18 @@ func runAdd(dbPath string, args []string) {
 // thinking` isolates reasoning, `--type assistant` the answers. Crucially it
 // preserves each turn's real timestamp (AddAt), so recency ranking and
 // chronology reflect when things were actually said, not import time.
-func runAddSession(db *sql.DB, ec *embed.Client, path string, opts knowledge.ChunkOpts, jsonOut bool) {
+func runAddSession(db *sql.DB, ec *embed.Client, path string, opts knowledge.ChunkOpts, author string, jsonOut bool) {
 	turns, err := knowledge.ParseSession(path)
 	if err != nil {
 		fatalf("%v", err)
+	}
+	// A transcript records the machine, not the person: the file has no identity
+	// beyond "external user", so authorship has to come from the caller. Without
+	// it a shared corpus cannot answer whose expertise a turn is.
+	if author != "" {
+		for i := range turns {
+			turns[i].Author = author
+		}
 	}
 	chunks := knowledge.ChunkSessionTurns(turns, opts)
 	if len(chunks) == 0 {
