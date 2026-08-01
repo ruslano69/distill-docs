@@ -32,6 +32,7 @@ public `analyze` API for code-ingest.
 # local knowledge base
 ./distill --db .knowledge/docs.sqlite init
 ./distill add --file README.md --embed-model qwen3-embedding:0.6b
+./distill suggest --prefix ingest        # which terms the corpus actually has
 ./distill search --query "how do I ingest a site" --embed-model qwen3-embedding:0.6b
 
 # versioned truth server
@@ -56,6 +57,30 @@ Three layers over one corpus:
 Query-time ranking (recency, priority, role/topic) sits on top. See
 [`docs/DISTILL.md`](docs/DISTILL.md#knowledge-graph-l2-digester) for the digester
 and [`docs/distill-server/`](docs/distill-server/) for the truth-server spec.
+
+## Grounding starts with the vocabulary
+
+Before spending a query, ask the index which terms it actually holds. `suggest`
+reads the FTS5 dictionary directly (`fts5vocab`), so it costs nothing and never
+touches ranking:
+
+```bash
+./distill suggest --prefix sort --json
+./distill-server --root .distill suggest --prefix sort --limit 15
+curl 'localhost:8080/suggest?prefix=sort&limit=15'   # serve-http
+```
+
+Each term comes back with its document frequency and **IDF** — the signal for
+whether it is a sharp key or one so common it floods the results (below ~1.4 a
+term matches over a quarter of the corpus; the CLI marks these `← weak key`).
+This is what turns "guess a keyword and hope" into "look up what is really
+there", and it is decisive on inflected languages, where `сорт` reveals
+`сортировки`/`сортируемого` that a guessed query would miss entirely.
+`--relative-to <type>` scores IDF within one partition of a mixed corpus, and
+pure-digit tokens are filtered from suggestions unless you pass `--numbers`.
+
+Available on every read surface: both CLIs, `GET /suggest`, and the MCP tool
+`suggest_terms`.
 
 ## License
 
