@@ -76,6 +76,7 @@ func Run(ctx context.Context, db *sql.DB, c Classifier, opts Options) (Report, e
 	if opts.EnsureKNN {
 		if _, err := knowledge.BuildKNNEdgesWith(db, knowledge.KNNOpts{
 			K: opts.K, Partition: opts.Partition, ExcludeTypes: opts.ExcludeTypes,
+			MinSimilarity: opts.MinSimilarity,
 		}); err != nil {
 			return rep, err
 		}

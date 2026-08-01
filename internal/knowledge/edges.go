@@ -58,6 +58,18 @@ type KNNOpts struct {
 	// Partitioning does not do this (it changes which neighbors are chosen, not
 	// how many pairs exist).
 	ExcludeTypes []string
+
+	// MinSimilarity drops neighbors whose cosine similarity falls below this
+	// floor. kNN returns k neighbors however far away they are, so in a sparse
+	// region a document's "nearest" three can all be unrelated — and a relation
+	// asserted over an unrelated pair carries no information about meaning, only
+	// about the classifier's willingness to answer.
+	//
+	// Measured on a transcript corpus: below 0.70 the digester labelled
+	// request/response adjacency as "supersedes", by its own rationale ("B is a
+	// request for an action that A completes"). That is conversational order,
+	// not supersession. 0 disables the floor.
+	MinSimilarity float64
 }
 
 // BuildKNNEdgesWith is BuildKNNEdges with the geometry scoped by opts.
@@ -134,6 +146,18 @@ func BuildKNNEdgesWith(db *sql.DB, opts KNNOpts) (int, error) {
 			nbs = append(nbs, nb{vs[j].id, 1 - cosineDistance(vs[i].v, vs[j].v)})
 		}
 		sort.Slice(nbs, func(a, b int) bool { return nbs[a].sim > nbs[b].sim })
+		// Applied after ranking, so the floor removes distant neighbors rather
+		// than letting them fill the k slots a nearer neighbor could have used.
+		if opts.MinSimilarity > 0 {
+			cut := len(nbs)
+			for i, n := range nbs {
+				if n.sim < opts.MinSimilarity {
+					cut = i
+					break
+				}
+			}
+			nbs = nbs[:cut]
+		}
 		if len(nbs) > k {
 			nbs = nbs[:k]
 		}

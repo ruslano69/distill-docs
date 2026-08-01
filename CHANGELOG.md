@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased — similarity floor for digest candidates
+
+`KNNOpts.MinSimilarity` / `digest --min-similarity` drops candidate pairs below
+a cosine floor. kNN returns k neighbours however far away they are, so in a
+sparse region a document's "nearest" three can all be unrelated — and a relation
+asserted over an unrelated pair says nothing about meaning.
+
+This started as a cost lever and turned into a quality finding. The digester's
+own rationales for `supersedes` below 0.70 similarity, on a transcript corpus:
+
+- "Document B is a request for an action that Document A provides the
+  completion of"
+- "Document B states the old database is removed, which acts upon the action
+  suggested in Document A"
+
+That is request/response adjacency, not supersession. The classifier is reading
+conversational order as an ordering claim about knowledge, and the prompt's
+requirement of explicit deprecation language is not holding. The floor removes
+the band where this dominates.
+
+Measured at k=3 with `--partition repo --exclude-type thinking`:
+
+| floor | pairs | est. run |
+|---|---|---|
+| off | 5783 | ~3.1 h |
+| 0.65 | 4113 | ~2.2 h |
+| 0.70 | 2926 | ~1.5 h |
+| 0.75 | 1662 | ~0.9 h |
+
+Applied after ranking, so it removes distant neighbours rather than letting them
+occupy the k slots a nearer neighbour could have used. Default 0 (off) — the
+right floor is corpus-dependent.
+
+Caveat worth recording: mislabelled `supersedes` was also observed at 0.82, so
+the floor reduces the noise without making the relation trustworthy on
+conversational data.
+
 ## Unreleased — digest scope: excluded types and self-healing edges
 
 Two follow-ups to partition-scoped candidates, both measured on the same

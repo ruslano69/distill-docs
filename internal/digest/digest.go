@@ -216,6 +216,10 @@ type Options struct {
 	// are k per participating document, so removing 41% of the documents removes
 	// 41% of the LLM calls. Partition does not — see its note.
 	ExcludeTypes []string
+
+	// MinSimilarity drops candidate pairs whose cosine similarity is below this
+	// floor: a relation over an unrelated pair says nothing about meaning.
+	MinSimilarity float64
 	Limit         int     // stop after classifying this many pairs (0 = no cap)
 	Now           func() int64
 
