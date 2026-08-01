@@ -392,7 +392,7 @@ func runAdd(dbPath string, args []string) {
 		for i := range chunks {
 			chunks[i].Content = knowledge.NormalizeForIndex(chunks[i].Content, strip)
 		}
-		vecs := embedChunks(ec, chunks)
+		vecs := embedChunks(ec, chunks, embedProgress(*jsonOut))
 		var ids []int64
 		for i, ch := range chunks {
 			id, err := knowledge.Add(db, ch.Title, ch.Content, typ, metaStr, chunkVec(vecs, i))
@@ -431,7 +431,7 @@ func runAdd(dbPath string, args []string) {
 		for i := range chunks {
 			chunks[i].Content = knowledge.NormalizeForIndex(chunks[i].Content, strip)
 		}
-		vecs := embedChunks(ec, chunks)
+		vecs := embedChunks(ec, chunks, embedProgress(*jsonOut))
 		var ids []int64
 		for i, ch := range chunks {
 			id, err := knowledge.Add(db, ch.Title, ch.Content, typ, metaStr, chunkVec(vecs, i))
@@ -493,7 +493,7 @@ func runAddSession(db *sql.DB, ec *embed.Client, path string, opts knowledge.Chu
 	for i, c := range chunks {
 		kc[i] = knowledge.Chunk{Content: c.Content}
 	}
-	vecs := embedChunks(ec, kc)
+	vecs := embedChunks(ec, kc, embedProgress(jsonOut))
 
 	byKind := map[string]int{}
 	var minTS, maxTS int64
@@ -687,7 +687,11 @@ func runCount(dbPath string, args []string) {
 // leaving the rest embedded — resilient rather than all-or-nothing.
 const embedBatchSize = 128
 
-func embedChunks(ec *embed.Client, chunks []knowledge.Chunk) [][]float32 {
+// progress, when non-nil, is called after every batch with the number of chunks
+// processed so far and the total — embedding is the slow half of a large ingest
+// (a 9k-line transcript is minutes of silence otherwise), and without it the
+// command is indistinguishable from a hang.
+func embedChunks(ec *embed.Client, chunks []knowledge.Chunk, progress func(done, total int)) [][]float32 {
 	if !ec.Enabled() || len(chunks) == 0 {
 		return nil
 	}
@@ -705,14 +709,42 @@ func embedChunks(ec *embed.Client, chunks []knowledge.Chunk) [][]float32 {
 		batch, err := ec.EmbedBatch(texts)
 		if err != nil {
 			if !warned {
-				fmt.Fprintf(os.Stderr, "warn: embedding batch failed (%v); those chunks stored without vectors (FTS only)\n", err)
+				// Break the redrawn status line first, or the warning lands
+				// mid-line and smears over the counter.
+				lead := ""
+				if progress != nil {
+					lead = "\n"
+				}
+				fmt.Fprintf(os.Stderr, lead+"warn: embedding batch failed (%v); those chunks stored without vectors (FTS only)\n", err)
 				warned = true
 			}
-			continue // leave vecs[start:end] nil
+		} else {
+			copy(vecs[start:end], batch)
 		}
-		copy(vecs[start:end], batch)
+		// Reported on the failure path too: a degraded batch still advances the
+		// run, and a counter that stalls reads as a hang.
+		if progress != nil {
+			progress(end, len(chunks))
+		}
 	}
 	return vecs
+}
+
+// embedProgress returns the status-line printer for an embedding run, or nil
+// when output must stay machine-readable: with --json a redrawn line on stderr
+// is noise at best, and callers parsing a combined stream would choke on it.
+// Mirrors the crawler's progress convention — one line, redrawn in place,
+// terminated by a newline when the run completes.
+func embedProgress(jsonOut bool) func(done, total int) {
+	if jsonOut {
+		return nil
+	}
+	return func(done, total int) {
+		fmt.Fprintf(os.Stderr, "\r  embedding [%d/%d chunks]", done, total)
+		if done >= total {
+			fmt.Fprintln(os.Stderr)
+		}
+	}
 }
 
 // chunkVec safely indexes a (possibly nil) batch-embedding result.
