@@ -205,6 +205,13 @@ type Options struct {
 	EnsureKNN     bool    // (re)build the kNN geometry first, so candidates exist
 	Limit         int     // stop after classifying this many pairs (0 = no cap)
 	Now           func() int64
+
+	// Progress, when non-nil, is called once per examined pair with the number
+	// done and the total. A digest pass is the longest-running operation in the
+	// tool — thousands of LLM round-trips, hours on a local model — and printed
+	// nothing until it finished, so a running pass was indistinguishable from a
+	// hung one.
+	Progress func(done, total int)
 }
 
 // Report summarizes a digest pass.

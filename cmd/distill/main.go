@@ -220,6 +220,7 @@ func runDigest(dbPath string, args []string) {
 	}
 	rep, err := digest.Run(context.Background(), db, client, digest.Options{
 		K: *k, MinConfidence: *minConf, EnsureKNN: *rebuildKNN, Limit: *limit,
+		Progress: cliutil.ProgressLine(os.Stderr, "digesting", "pairs", *jsonOut),
 	})
 	if err != nil {
 		fatalf("digest: %v", err)
@@ -740,21 +741,9 @@ func embedChunks(ec *embed.Client, chunks []knowledge.Chunk, progress func(done,
 	return vecs
 }
 
-// embedProgress returns the status-line printer for an embedding run, or nil
-// when output must stay machine-readable: with --json a redrawn line on stderr
-// is noise at best, and callers parsing a combined stream would choke on it.
-// Mirrors the crawler's progress convention — one line, redrawn in place,
-// terminated by a newline when the run completes.
+// embedProgress is the shared status line, labelled for the embedding pass.
 func embedProgress(jsonOut bool) func(done, total int) {
-	if jsonOut {
-		return nil
-	}
-	return func(done, total int) {
-		fmt.Fprintf(os.Stderr, "\r  embedding [%d/%d chunks]", done, total)
-		if done >= total {
-			fmt.Fprintln(os.Stderr)
-		}
-	}
+	return cliutil.ProgressLine(os.Stderr, "embedding", "chunks", jsonOut)
 }
 
 // chunkVec safely indexes a (possibly nil) batch-embedding result.

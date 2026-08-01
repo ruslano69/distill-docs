@@ -332,3 +332,58 @@ func TestPrintReport_Text(t *testing.T) {
 		t.Errorf("zero-error report should omit the errors suffix:\n%s", buf2.String())
 	}
 }
+
+// TestRun_ProgressCountsEveryPair pins the progress contract: one report per
+// candidate pair, skips included. On a resumed pass almost every pair is a skip,
+// and a counter that only advanced on LLM calls would sit at zero through
+// minutes of real work — exactly the "is it hung?" question progress exists to
+// answer.
+func TestRun_ProgressCountsEveryPair(t *testing.T) {
+	db := seedDB(t)
+	knowledge.Add(db, "A", "alpha", "spec", "{}", nil)
+	knowledge.Add(db, "B", "beta", "spec", "{}", nil)
+	knowledge.Add(db, "C", "gamma", "spec", "{}", nil)
+	knnEdge(t, db, 1, 2)
+	knnEdge(t, db, 1, 3)
+	knnEdge(t, db, 2, 3)
+
+	s := &stub{fn: func(a, b knowledge.Doc) (Relation, error) {
+		return Relation{Kind: KindNone}, nil
+	}}
+
+	var seen []int
+	var total int
+	opts := Options{Now: fixedNow, Progress: func(done, tot int) {
+		seen = append(seen, done)
+		total = tot
+	}}
+	rep, err := Run(context.Background(), db, s, opts)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if total != rep.Candidates {
+		t.Errorf("progress total = %d, want the candidate count %d", total, rep.Candidates)
+	}
+	if len(seen) != rep.Candidates {
+		t.Fatalf("progress fired %d times, want once per candidate (%d)", len(seen), rep.Candidates)
+	}
+	for i, d := range seen {
+		if d != i+1 {
+			t.Fatalf("progress not monotonic from 1: %v", seen)
+		}
+	}
+
+	// Second pass: every pair is a skip, and progress must still walk the whole
+	// candidate set rather than reporting nothing.
+	seen = nil
+	rep2, err := Run(context.Background(), db, s, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep2.Skipped != rep2.Candidates {
+		t.Fatalf("expected an all-skip pass, got %+v", rep2)
+	}
+	if len(seen) != rep2.Candidates {
+		t.Errorf("all-skip pass reported %d of %d pairs", len(seen), rep2.Candidates)
+	}
+}

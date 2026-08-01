@@ -85,7 +85,19 @@ func Run(ctx context.Context, db *sql.DB, c Classifier, opts Options) (Report, e
 	}
 	rep.Candidates = len(pairs)
 
+	// done counts every pair examined, skips included: on a resumed pass most
+	// pairs are skips, and a counter that only moved on LLM calls would sit at
+	// zero through minutes of real work.
+	done := 0
+	report := func() {
+		done++
+		if opts.Progress != nil {
+			opts.Progress(done, len(pairs))
+		}
+	}
+
 	for _, p := range pairs {
+		report()
 		lo, hi := p[0], p[1]
 		a, err := knowledge.DocByID(db, lo)
 		if err == sql.ErrNoRows {
