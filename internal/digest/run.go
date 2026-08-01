@@ -74,9 +74,21 @@ func Run(ctx context.Context, db *sql.DB, c Classifier, opts Options) (Report, e
 		return rep, errDisabled
 	}
 	if opts.EnsureKNN {
-		if _, err := knowledge.BuildKNNEdgesPartitioned(db, opts.K, opts.Partition); err != nil {
+		if _, err := knowledge.BuildKNNEdgesWith(db, knowledge.KNNOpts{
+			K: opts.K, Partition: opts.Partition, ExcludeTypes: opts.ExcludeTypes,
+		}); err != nil {
 			return rep, err
 		}
+		// Narrowing the scope orphans typed edges from earlier, wider runs: their
+		// pairs stop being candidates, so no later pass revisits them, and a
+		// relation the current scope forbids would outlive the rule forbidding
+		// it. Drop those edges and their stamps, so the graph always reflects the
+		// scope that produced it.
+		n, err := knowledge.PruneEdgesOutsideGeometry(db)
+		if err != nil {
+			return rep, err
+		}
+		rep.Pruned = n
 	}
 
 	pairs, err := candidatePairs(db)
