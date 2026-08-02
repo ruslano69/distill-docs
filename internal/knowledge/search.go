@@ -452,6 +452,12 @@ type SearchOpts struct {
 	// Result.Folded) so the top-N isn't several copies of one fact. Off by
 	// default — the result list is then exactly the ranked order.
 	Cluster bool
+
+	// FoldAdjacent collapses runs of neighbouring chunks (ids within this gap)
+	// into their best-scoring member before truncation, so k slots hold k
+	// distinct passages instead of one passage repeated. 0 (default) leaves the
+	// ranked list untouched. See foldAdjacent for the measurements behind it.
+	FoldAdjacent int64
 }
 
 // Search is the unified re-scoring entry point (Stage 1). It retrieves a
@@ -625,6 +631,11 @@ func Search(db *sql.DB, o SearchOpts) ([]Result, error) {
 		results = clustered
 	}
 
+	// Deterministic folding runs after the graph-based one: where the digester
+	// found real duplicates it has already spoken, and this catches the far more
+	// common case it never sees — the same passage returned as three chunks.
+	results = foldAdjacent(results, o.FoldAdjacent)
+
 	if len(results) > limit {
 		results = results[:limit]
 	}
@@ -642,4 +653,46 @@ func Search(db *sql.DB, o SearchOpts) ([]Result, error) {
 		}
 	}
 	return results, nil
+}
+
+// foldAdjacent collapses runs of neighbouring chunks in a ranked result list
+// into their best-scoring member, recording the folded slugs on it.
+//
+// Vector retrieval returns a *place*, not a set of occurrences: the cosine
+// neighbours of a chunk are largely its physical neighbours, because chunks
+// overlap and a scene shares its vocabulary with itself. Measured on a novel,
+// vector results averaged 1.0 adjacent pair per query against 0.5 for keyword
+// search, and one query spent five of five slots on two passages.
+//
+// That blur is not simply waste — the neighbour usually carries the same answer,
+// which is why scoring the same runs with a ±1 tolerance lifted hit@5 from 0.833
+// to 0.917 on one set and from 0.875 to 1.000 on another. The cost is variety:
+// a run occupying k slots hides k-1 other passages. Folding keeps the answer and
+// returns the slots.
+//
+// Unlike clusterByDuplicates this needs no graph and no LLM: ids are assigned in
+// ingest order, so |a-b| <= gap approximates "same passage" for free. The same
+// approximation (and the same limitation on corpora built from many small
+// ingests) as digest's --clarify-gap.
+func foldAdjacent(ranked []Result, gap int64) []Result {
+	if gap <= 0 || len(ranked) < 2 {
+		return ranked
+	}
+	kept := make([]Result, 0, len(ranked))
+	// ranked is in score order; the first member of a run seen here is its
+	// best-scoring one, so later neighbours fold into it rather than the reverse.
+	for _, r := range ranked {
+		folded := false
+		for i := range kept {
+			if d := kept[i].ID - r.ID; d <= gap && -d <= gap {
+				kept[i].Folded = append(kept[i].Folded, r.Slug())
+				folded = true
+				break
+			}
+		}
+		if !folded {
+			kept = append(kept, r)
+		}
+	}
+	return kept
 }

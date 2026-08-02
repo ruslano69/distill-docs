@@ -141,6 +141,7 @@ func runEval(dbPath string, args []string) {
 	match := fs.String("match", "all", "how query tokens combine: all | any (OR, ranked by BM25)")
 	expand := fs.Int("expand", 0, "expand each query into the corpus's vocabulary forms, N per token (0 = off)")
 	cluster := fs.Bool("cluster", false, "fold duplicate hits via the L2 graph before truncating")
+	fold := fs.Int64("fold-adjacent", 0, "collapse neighbouring chunks (ids within N) into one hit")
 	recencyWindow := fs.Duration("recency-window", 0, "linear recency window, e.g. 720h (0 = off)")
 	recencyWeight := fs.Float64("recency-weight", 0, "recency boost weight")
 	priorityWeight := fs.Float64("priority-weight", 0, "weight on the numeric priority attribute")
@@ -187,7 +188,7 @@ func runEval(dbPath string, args []string) {
 		}
 		return knowledge.Search(db, knowledge.SearchOpts{
 			Query: ftsQuery, Embedding: emb, Mode: *mode, Metric: knowledge.MetricCosine,
-			Limit: k, Prefix: ftsPrefix, Cluster: *cluster,
+			Limit: k, Prefix: ftsPrefix, Cluster: *cluster, FoldAdjacent: *fold,
 			Rank: knowledge.RankOpts{
 				RecencyWindow: *recencyWindow, RecencyWeight: *recencyWeight,
 				PriorityWeight: *priorityWeight,
@@ -606,6 +607,7 @@ func runSearch(dbPath string, args []string) {
 	excludeSuperseded := fs.Bool("exclude-superseded", false, "drop docs another doc supersedes")
 	graph := fs.Int("graph", 0, "graph-aware: annotate each hit with up to N typed L2 relations (0 = off)")
 	cluster := fs.Bool("cluster", false, "collapse duplicate hits into their top-ranked representative")
+	fold := fs.Int64("fold-adjacent", 0, "collapse neighbouring chunks (ids within N) into one hit, so k slots hold k passages instead of one repeated")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	fs.Parse(args)
 
@@ -670,8 +672,9 @@ func runSearch(dbPath string, args []string) {
 				PriorityWeight: *priorityWeight, PinnedBoost: *pinnedBoost,
 				RoleAffinity: *roleAffinity, ExcludeSuperseded: *excludeSuperseded,
 			},
-			GraphExpand: *graph,
-			Cluster:     *cluster,
+			GraphExpand:  *graph,
+			Cluster:      *cluster,
+			FoldAdjacent: *fold,
 		})
 	}
 	if err != nil {

@@ -76,7 +76,11 @@ func Evaluate(set EvalSet, run func(query string, k int) ([]Result, error)) (Eva
 			if rank >= set.K {
 				break
 			}
-			if expect[r.Slug()] {
+			// A folded member counts: clustering and adjacency-folding return the
+			// run's best-scoring chunk and list the rest in Folded, and those slugs
+			// are shown to the caller. Scoring only the representative would mark a
+			// visible answer as a miss and penalise folding for working.
+			if expect[r.Slug()] || expectsAny(expect, r.Folded) {
 				qs.Hit = true
 				qs.ReciprocalRk = 1.0 / float64(rank+1)
 				break
@@ -93,4 +97,14 @@ func Evaluate(set EvalSet, run func(query string, k int) ([]Result, error)) (Eva
 		rep.MRR = mrrSum / float64(rep.N)
 	}
 	return rep, nil
+}
+
+// expectsAny reports whether any of the folded slugs was expected.
+func expectsAny(expect map[string]bool, folded []string) bool {
+	for _, f := range folded {
+		if expect[f] {
+			return true
+		}
+	}
+	return false
 }

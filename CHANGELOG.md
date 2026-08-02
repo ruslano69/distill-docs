@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased — look at the chunk set, not only the distance
+
+Vector retrieval returns a **place**, not a set of occurrences: the cosine
+neighbours of a chunk are largely its physical neighbours, because chunks
+overlap and a scene shares vocabulary with itself. Measured on a novel, vector
+results averaged **1.0 adjacent pair per query against 0.5** for keyword search,
+and one query spent five of five slots on two passages.
+
+That blur cuts both ways, and both directions were measured. It is useful — the
+neighbour usually carries the same answer, so rescoring the same runs with a ±1
+tolerance lifted hit@5 from 0.833 to 0.917 on one set and 0.875 to 1.000 on the
+other. It is harmful — a run occupying k slots hides k-1 other passages.
+
+**`--fold-adjacent N`** collapses runs of neighbouring chunks into their
+best-scoring member and lists the rest in `Folded`. It needs no graph and no
+LLM: ids are assigned in ingest order, so `|a-b| <= N` approximates "same
+passage" for free. This is what `--cluster` was meant to do and could not — that
+path depends on the digester's `duplicates` edges, of which a whole novel
+produced two.
+
+**A metric bug surfaced on the first run.** `Evaluate` scored only the
+representative's slug and ignored `Folded`, so an answer the caller can plainly
+see was counted as a miss — the metric penalised folding for working. Fixed;
+folded members now count.
+
+hit@5 / MRR, vector search over a 400-chunk novel:
+
+| | paraphrased (12) | coined terms (8) |
+|---|---|---|
+| vec | 0.833 / 0.607 | 0.875 / 0.692 |
+| vec + fold 1 | **0.917 / 0.715** | **1.000 / 1.000** |
+| vec + fold 2 | 0.833 / 0.674 | 1.000 / 1.000 |
+| vec + fold 3 | **0.917 / 0.757** | 1.000 / 1.000 |
+
+Caveats: the fold-2 dip on the first set is non-monotonic and reads as noise at
+n=12 rather than an effect. MRR 1.000 means the answer's passage is always the
+first result, which is a strong claim on n=8 — and it partly reflects that
+folding credits rank 1 for a run containing the answer anywhere in it. That is
+semantically right (the caller sees the passage first) but it is not the same
+statement as "the exact chunk ranked first".
+
 ## Unreleased — eval measures the shipped configuration, and found two bugs
 
 `distill eval` could only vary `--mode`. Every other knob that changes what a
