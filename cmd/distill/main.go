@@ -138,6 +138,7 @@ func runEval(dbPath string, args []string) {
 	fs := flag.NewFlagSet("eval", flag.ExitOnError)
 	golden := fs.String("golden", "", "path to the golden eval set (JSON, required)")
 	mode := fs.String("mode", "hybrid", "search mode to evaluate: fts|vec|hybrid")
+	match := fs.String("match", "all", "how query tokens combine: all | any (OR, ranked by BM25)")
 	expand := fs.Int("expand", 0, "expand each query into the corpus's vocabulary forms, N per token (0 = off)")
 	cluster := fs.Bool("cluster", false, "fold duplicate hits via the L2 graph before truncating")
 	recencyWindow := fs.Duration("recency-window", 0, "linear recency window, e.g. 720h (0 = off)")
@@ -171,13 +172,17 @@ func runEval(dbPath string, args []string) {
 			emb = embedOne(ec, q)
 		}
 		ftsQuery, ftsPrefix := q, true
+		mm := knowledge.MatchMode(*match)
+		if mm == knowledge.MatchAny {
+			ftsQuery, ftsPrefix = knowledge.BuildFTSQueryMode(q, true, mm), false
+		}
 		if *expand > 0 {
 			exps, err := knowledge.ExpandQuery(db, q, *expand)
 			if err != nil {
 				return nil, err
 			}
 			if len(exps) > 0 {
-				ftsQuery, ftsPrefix = knowledge.ExpandedFTSQuery(exps), false
+				ftsQuery, ftsPrefix = knowledge.ExpandedFTSQueryMode(exps, mm), false
 			}
 		}
 		return knowledge.Search(db, knowledge.SearchOpts{
@@ -588,6 +593,7 @@ func runSearch(dbPath string, args []string) {
 	clarifyModel := fs.String("clarify-model", "", "Ollama generate model for --clarify (e.g. gemma4:12b)")
 	llmURL := fs.String("llm-url", llm.DefaultURL, "generate endpoint for --clarify")
 	clarifyGap := fs.Int64("clarify-gap", 2, "skip --clarify pairs whose ids are closer than this; consecutive chunks of one passage differ in detail and read as contradictions (1 = check every pair)")
+	match := fs.String("match", "all", "how query tokens combine: all (every token in one chunk) | any (OR, ranked by BM25 — right for questions)")
 	expand := fs.Int("expand", 0, "expand each query token into the corpus's own vocabulary forms, N per token (0 = off); prints what it expanded to")
 	// Stage-1 facet filters + ranking signals; all optional, zero = off.
 	topic := fs.String("topic", "", "scope to a topic facet")
@@ -628,6 +634,9 @@ func runSearch(dbPath string, args []string) {
 	// caller can show the result: a widened query that nobody sees is as opaque
 	// as a threshold that quietly narrows one.
 	ftsQuery, ftsPrefix := *query, *prefix
+	if knowledge.MatchMode(*match) == knowledge.MatchAny {
+		ftsQuery, ftsPrefix = knowledge.BuildFTSQueryMode(*query, *prefix, knowledge.MatchAny), false
+	}
 	var expansions []knowledge.Expansion
 	if *expand > 0 && *query != "" && *mode != "regex" {
 		expansions, err = knowledge.ExpandQuery(db, *query, *expand)
@@ -635,7 +644,7 @@ func runSearch(dbPath string, args []string) {
 			fatalf("expand: %v", err)
 		}
 		if len(expansions) > 0 {
-			ftsQuery = knowledge.ExpandedFTSQuery(expansions)
+			ftsQuery = knowledge.ExpandedFTSQueryMode(expansions, knowledge.MatchMode(*match))
 			ftsPrefix = false // the forms are exact terms from the index
 		}
 		if !*jsonOut {

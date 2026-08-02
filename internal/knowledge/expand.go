@@ -94,7 +94,31 @@ func ExpandQuery(db *sql.DB, query string, perToken int) ([]Expansion, error) {
 // genuinely absent from the corpus still produces the same zero-hit answer it
 // would have without expansion — rather than silently vanishing from the query
 // and widening it to whatever remains.
+// MatchMode selects how the query's tokens are combined.
+//
+// MatchAll (FTS5's default, and the historical behaviour) requires every token
+// in the same chunk. That is right for a keyword query and fatal for a
+// question: "чем занимаются обдиралы" returns nothing, not because the corpus
+// lacks the coined word — it has it — but because "чем" and "занимаются" are
+// not in that chunk. Requiring all tokens also discards the purpose of BM25,
+// which exists to rank *partial* matches.
+//
+// MatchAny ORs the tokens and lets BM25 rank. It is the right default for
+// natural-language input and the wrong one for a precise lookup.
+type MatchMode string
+
+const (
+	MatchAll MatchMode = "all"
+	MatchAny MatchMode = "any"
+)
+
 func ExpandedFTSQuery(exps []Expansion) string {
+	return ExpandedFTSQueryMode(exps, MatchAll)
+}
+
+// ExpandedFTSQueryMode is ExpandedFTSQuery with the token-combining rule chosen
+// explicitly.
+func ExpandedFTSQueryMode(exps []Expansion, mode MatchMode) string {
 	groups := make([]string, 0, len(exps))
 	for _, e := range exps {
 		if e.Token == "AND" || e.Token == "OR" || e.Token == "NOT" || strings.HasSuffix(e.Token, "*") {
@@ -115,7 +139,25 @@ func ExpandedFTSQuery(exps []Expansion) string {
 		}
 		groups = append(groups, "("+strings.Join(parts, " OR ")+")")
 	}
-	return strings.Join(groups, " AND ")
+	join := " AND "
+	if mode == MatchAny {
+		join = " OR "
+	}
+	return strings.Join(groups, join)
+}
+
+// BuildFTSQueryMode is BuildFTSQuery with the token-combining rule chosen
+// explicitly; see MatchMode for why "all" is a poor default for questions.
+func BuildFTSQueryMode(query string, prefix bool, mode MatchMode) string {
+	built := BuildFTSQuery(query, prefix)
+	if mode != MatchAny || looksLikeFTSExpr(strings.TrimSpace(query)) {
+		return built
+	}
+	toks := strings.Fields(built)
+	if len(toks) < 2 {
+		return built
+	}
+	return strings.Join(toks, " OR ")
 }
 
 // quoteFTS wraps a term as an FTS5 string literal so punctuation in it cannot

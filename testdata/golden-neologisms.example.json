@@ -1,0 +1,13 @@
+{
+  "k": 5,
+  "queries": [
+    {"query": "чем занимаются обдиралы", "expect": ["FICTION-148"]},
+    {"query": "зачем нужен перчаточник", "expect": ["FICTION-102"]},
+    {"query": "кто такие кимейкеры", "expect": ["FICTION-267", "FICTION-97"]},
+    {"query": "работа колорчейнджеров", "expect": ["FICTION-122"]},
+    {"query": "кого называют шестиряком", "expect": ["FICTION-344", "FICTION-394"]},
+    {"query": "чем даунеры отличаются от рейзеров", "expect": ["FICTION-201"]},
+    {"query": "как живут нулевики", "expect": ["FICTION-312", "FICTION-339"]},
+    {"query": "почему рейзеру выгоден четвёртый разряд", "expect": ["FICTION-82"]}
+  ]
+}

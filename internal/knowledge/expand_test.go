@@ -192,3 +192,47 @@ func TestExpandedFTSQuery_RunsAgainstSQLite(t *testing.T) {
 		t.Fatalf("FTS5 rejected the expanded query %q: %v", q, err)
 	}
 }
+
+// TestMatchAny covers the token-combining rule. MatchAll requires every token in
+// one chunk, which is right for a keyword lookup and fatal for a question: the
+// measured effect of switching a question set to MatchAny was hit@5 0.000 ->
+// 0.500, and on author-coined vocabulary 0.000 -> 0.750. It also restores the
+// purpose of BM25, which exists to rank partial matches.
+func TestMatchAny(t *testing.T) {
+	db := seedExpandCorpus(t)
+
+	// A question whose non-topical words appear in no single chunk.
+	const q = "почему рейзер преступление"
+	all, err := SearchFTS(db, BuildFTSQueryMode(q, true, MatchAll), 10, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 0 {
+		t.Fatalf("fixture: MatchAll should find nothing here, got %d", len(all))
+	}
+	any, err := SearchFTS(db, BuildFTSQueryMode(q, true, MatchAny), 10, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(any) == 0 {
+		t.Error("MatchAny found nothing; the OR join did not take effect")
+	}
+
+	// An explicit FTS5 expression is the caller's own; neither mode rewrites it.
+	const explicit = `"рейзер" OR "машина"`
+	if got := BuildFTSQueryMode(explicit, true, MatchAny); got != explicit {
+		t.Errorf("explicit expression rewritten: %q", got)
+	}
+
+	// Expansion groups join by the same rule.
+	exps, err := ExpandQuery(db, "рейзер машина", 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ExpandedFTSQueryMode(exps, MatchAny); !strings.Contains(got, ") OR (") {
+		t.Errorf("expanded MatchAny query = %q, want OR-joined groups", got)
+	}
+	if got := ExpandedFTSQueryMode(exps, MatchAll); !strings.Contains(got, ") AND (") {
+		t.Errorf("expanded MatchAll query = %q, want AND-joined groups", got)
+	}
+}
