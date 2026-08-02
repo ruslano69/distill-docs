@@ -79,7 +79,7 @@ func Suggest(db *sql.DB, prefix string, limit int, includeNumbers bool) ([]Term,
 			return nil, err
 		}
 		if n > 0 && t.Docs > 0 {
-			t.IDF = math.Log(float64(n) / float64(t.Docs))
+			t.IDF = idfOf(n, t.Docs)
 		}
 		out = append(out, t)
 	}

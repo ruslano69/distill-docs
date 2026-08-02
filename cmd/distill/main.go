@@ -1092,6 +1092,14 @@ func printExpansion(exps []knowledge.Expansion) {
 			fmt.Fprintf(os.Stderr, "  %-16s → (%s)\n", e.Token, e.Note)
 			continue
 		}
+		if len(e.Forms) == 0 && len(e.Dropped) == 0 && len(e.Near) > 0 {
+			near := make([]string, 0, len(e.Near))
+			for _, t := range e.Near {
+				near = append(near, fmt.Sprintf("%s(%d)", t.Term, t.Docs))
+			}
+			fmt.Fprintf(os.Stderr, "  %-16s → not in corpus. Did you mean: %s\n", e.Token, strings.Join(near, ", "))
+			continue
+		}
 		if len(e.Forms) == 0 && len(e.Dropped) == 0 {
 			fmt.Fprintf(os.Stderr, "  %-16s → (no such term in this corpus; kept as written)\n", e.Token)
 			continue
