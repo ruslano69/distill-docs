@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — embedding progress
+
+`embedChunks` takes a progress callback and prints `embedding [N/M chunks]` as a
+redrawn status line, following the convention the web crawler already used.
+Embedding is the slow half of a large ingest — a 9k-line transcript is minutes
+of silence otherwise — and the command was indistinguishable from a hang. The
+counter advances on failed batches too, so a degraded run does not read as
+stuck, and the batch-failure warning breaks the line first instead of smearing
+over the counter. `--json` disables the printer entirely, keeping
+machine-readable output clean. Wired into all three `add` paths: file, `--url`,
+and `--session`.
+
 ## Unreleased — vocabulary parity across all read surfaces
 
 `suggest` — the FTS-vocabulary front-door (which terms *actually* exist to
