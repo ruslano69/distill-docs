@@ -138,6 +138,11 @@ func runEval(dbPath string, args []string) {
 	fs := flag.NewFlagSet("eval", flag.ExitOnError)
 	golden := fs.String("golden", "", "path to the golden eval set (JSON, required)")
 	mode := fs.String("mode", "hybrid", "search mode to evaluate: fts|vec|hybrid")
+	expand := fs.Int("expand", 0, "expand each query into the corpus's vocabulary forms, N per token (0 = off)")
+	cluster := fs.Bool("cluster", false, "fold duplicate hits via the L2 graph before truncating")
+	recencyWindow := fs.Duration("recency-window", 0, "linear recency window, e.g. 720h (0 = off)")
+	recencyWeight := fs.Float64("recency-weight", 0, "recency boost weight")
+	priorityWeight := fs.Float64("priority-weight", 0, "weight on the numeric priority attribute")
 	embedModel := fs.String("embed-model", "", "auto-embed queries via an Ollama model (for vec/hybrid)")
 	embedURL := fs.String("embed-url", embed.DefaultURL, "embeddings endpoint")
 	jsonOut := fs.Bool("json", false, "output JSON")
@@ -157,13 +162,31 @@ func runEval(dbPath string, args []string) {
 	defer db.Close()
 
 	ec := embed.New(*embedURL, *embedModel)
+	// The evaluated configuration must be the shipped one: whatever knob a
+	// caller would pass to `search` is passed here too, or the number measures a
+	// configuration nobody runs.
 	run := func(q string, k int) ([]knowledge.Result, error) {
 		var emb []float32
 		if *mode == "vec" || *mode == "hybrid" {
 			emb = embedOne(ec, q)
 		}
+		ftsQuery, ftsPrefix := q, true
+		if *expand > 0 {
+			exps, err := knowledge.ExpandQuery(db, q, *expand)
+			if err != nil {
+				return nil, err
+			}
+			if len(exps) > 0 {
+				ftsQuery, ftsPrefix = knowledge.ExpandedFTSQuery(exps), false
+			}
+		}
 		return knowledge.Search(db, knowledge.SearchOpts{
-			Query: q, Embedding: emb, Mode: *mode, Metric: knowledge.MetricCosine, Limit: k, Prefix: true,
+			Query: ftsQuery, Embedding: emb, Mode: *mode, Metric: knowledge.MetricCosine,
+			Limit: k, Prefix: ftsPrefix, Cluster: *cluster,
+			Rank: knowledge.RankOpts{
+				RecencyWindow: *recencyWindow, RecencyWeight: *recencyWeight,
+				PriorityWeight: *priorityWeight,
+			},
 		})
 	}
 	rep, err := knowledge.Evaluate(set, run)

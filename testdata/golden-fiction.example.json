@@ -1,0 +1,85 @@
+{
+  "k": 5,
+  "queries": [
+    {
+      "query": "кто такие рейзеры и на чём они зарабатывают",
+      "expect": [
+        "FICTION-86",
+        "FICTION-82",
+        "FICTION-83"
+      ]
+    },
+    {
+      "query": "зачем человеку намеренно занижать свой разряд",
+      "expect": [
+        "FICTION-201",
+        "FICTION-98",
+        "FICTION-99"
+      ]
+    },
+    {
+      "query": "убийца, снимающий кожу с руки покойника",
+      "expect": [
+        "FICTION-148"
+      ]
+    },
+    {
+      "query": "подделка отпечатков пальцев для прохождения проверки",
+      "expect": [
+        "FICTION-102"
+      ]
+    },
+    {
+      "query": "кража Ключа у беспомощного пациента в больнице",
+      "expect": [
+        "FICTION-123",
+        "FICTION-124"
+      ]
+    },
+    {
+      "query": "что представляет собой личный Ключ гражданина",
+      "expect": [
+        "FICTION-32"
+      ]
+    },
+    {
+      "query": "как машина списывает стоимость товара со счёта",
+      "expect": [
+        "FICTION-68",
+        "FICTION-69"
+      ]
+    },
+    {
+      "query": "девушка, работающая ночью в отеле, знакомится с героем",
+      "expect": [
+        "FICTION-166"
+      ]
+    },
+    {
+      "query": "внеочередная переаттестация по распоряжению властей",
+      "expect": [
+        "FICTION-202"
+      ]
+    },
+    {
+      "query": "человек самого низкого общественного положения",
+      "expect": [
+        "FICTION-343"
+      ]
+    },
+    {
+      "query": "подпольное производство поддельных Ключей",
+      "expect": [
+        "FICTION-80"
+      ]
+    },
+    {
+      "query": "почему после полуночи на улицах никого нет",
+      "expect": [
+        "FICTION-271",
+        "FICTION-141"
+      ]
+    }
+  ],
+  "_note": "Example golden set, kept as the worked example the CHANGELOG cites. Queries are deliberately paraphrased away from the corpus's own wording, which is the case keyword search cannot serve — see the honest-bias note in the CHANGELOG before reading the numbers as 'FTS vs vectors' in general. The corpus itself is not redistributable; the slugs refer to a local ingest."
+}

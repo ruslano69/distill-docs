@@ -85,7 +85,11 @@ func ExpandQuery(db *sql.DB, query string, perToken int) ([]Expansion, error) {
 }
 
 // ExpandedFTSQuery renders expansions as an FTS5 MATCH expression: the forms of
-// one token are OR-ed together, and the tokens are AND-ed (FTS5's default). A
+// one token are OR-ed together inside a group, and the groups are joined with an
+// explicit AND. The AND cannot be left implicit: FTS5 accepts juxtaposition only
+// between bare phrases, and `("a" OR "b") "c"` is a syntax error — found by
+// running the evaluation harness, after unit tests that checked the string's
+// shape but never sent it to SQLite. A
 // token that matched no vocabulary falls back to itself, so a typo or a word
 // genuinely absent from the corpus still produces the same zero-hit answer it
 // would have without expansion — rather than silently vanishing from the query
@@ -111,7 +115,7 @@ func ExpandedFTSQuery(exps []Expansion) string {
 		}
 		groups = append(groups, "("+strings.Join(parts, " OR ")+")")
 	}
-	return strings.Join(groups, " ")
+	return strings.Join(groups, " AND ")
 }
 
 // quoteFTS wraps a term as an FTS5 string literal so punctuation in it cannot

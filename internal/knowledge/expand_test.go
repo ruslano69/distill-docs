@@ -140,7 +140,7 @@ func TestExpandedFTSQuery_Shape(t *testing.T) {
 		{Token: "a", Forms: []Term{{Term: "aa"}, {Term: "ab"}}},
 		{Token: "b", Forms: []Term{{Term: "bb"}}},
 	})
-	if q != `("aa" OR "ab") "bb"` {
+	if q != `("aa" OR "ab") AND "bb"` {
 		t.Errorf("query = %q", q)
 	}
 }
@@ -174,5 +174,21 @@ func TestExpandQuery_EndToEnd(t *testing.T) {
 	}
 	if len(many) <= len(one) {
 		t.Errorf("expansion did not widen recall: %d vs %d", len(many), len(one))
+	}
+}
+
+// TestExpandedFTSQuery_RunsAgainstSQLite is the test the shape assertion should
+// have been: a multi-token expansion has to be accepted by FTS5, not merely look
+// right. Its absence let `("a" OR "b") "c"` ship — valid-looking, and a syntax
+// error the moment a query had two words.
+func TestExpandedFTSQuery_RunsAgainstSQLite(t *testing.T) {
+	db := seedExpandCorpus(t)
+	exps, err := ExpandQuery(db, "рейзер поймали", 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := ExpandedFTSQuery(exps)
+	if _, err := SearchFTS(db, q, 10, false); err != nil {
+		t.Fatalf("FTS5 rejected the expanded query %q: %v", q, err)
 	}
 }

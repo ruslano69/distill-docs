@@ -1,5 +1,55 @@
 # Changelog
 
+## Unreleased — eval measures the shipped configuration, and found a bug
+
+`distill eval` could only vary `--mode`. Every other knob that changes what a
+search returns — `--expand`, `--cluster`, the ranking weights — was absent, so
+the harness measured a configuration nobody runs, and the question it was built
+to settle ("is the graph worth its cost?") could not be expressed in it. It now
+takes `--expand`, `--cluster`, `--recency-window/-weight` and
+`--priority-weight`.
+
+**It immediately found a real bug in shipped code.** `ExpandedFTSQuery` emitted
+`("a" OR "b") "c"`; FTS5 accepts juxtaposition only between bare phrases, so any
+expanded query with more than one token failed with a syntax error. Seven unit
+tests passed because they asserted the *shape of the string* and never sent it
+to SQLite, and manual testing had used single-word queries. Fixed to an explicit
+`AND`, with a test that runs a multi-token expansion through FTS5.
+
+## First measured numbers
+
+Twelve natural-language questions against a 400-chunk Russian novel, answers
+verified by reading the text (`testdata/golden-fiction.example.json`):
+
+| configuration | hit@5 | MRR |
+|---|---|---|
+| fts | **0.000** | 0.000 |
+| fts + expand | **0.000** | 0.000 |
+| vec | 0.833 | 0.607 |
+| hybrid | 0.833 | 0.607 |
+| hybrid + expand | 0.833 | 0.607 |
+| hybrid + cluster | 0.833 | 0.607 |
+
+Embeddings do all the work. Keyword search scores exactly zero, because FTS5
+ANDs the query tokens and a natural question contains words the text never uses
+— the `--expand` report says so directly ("снимающий → no such term in this
+corpus"). Expansion cannot repair that: it widens *forward* from a written form
+and cannot supply a word the corpus does not contain. On this workload it is a
+diagnostic, not a retrieval improvement — a plain result about a feature added
+in the same session.
+
+`--cluster` changed nothing either. Since `GraphExpand` annotates results only
+*after* truncation and `ExcludeSuperseded` reads the `supersedes` metadata
+column rather than the digester's edges, clustering is the single path by which
+the L2 graph can affect retrieval at all — and here it did not.
+
+**Read the numbers with their bias.** The queries were deliberately paraphrased
+away from the corpus's own wording, which is precisely the case keyword search
+cannot serve; a set written in the corpus's terms would invert the result. n=12,
+one corpus, one language, prose. This is an indication, not a benchmark — but it
+is the project's first number, and it did not come out the way the
+differentiation doc assumes.
+
 ## Unreleased — clarify on demand instead of digesting the corpus
 
 `search --clarify N` cross-checks the top N hits for contradiction and
