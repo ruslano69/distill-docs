@@ -1,6 +1,43 @@
 # Changelog
 
-## Unreleased — the dictionary knows what you meant
+## v0.5.0 — 2026-08-02
+
+A release shaped almost entirely by asking a corpus real questions and fixing
+what broke. Nearly every entry below started as a query that did not work, not
+as a feature that was planned — including the ones that removed capability.
+
+**Retrieval learned to answer questions, not just match keywords.** Queries were
+AND-ed over their tokens, which is right for a lookup and fatal for a question:
+`--match any` took hit@5 from 0.000 to 0.500 on paraphrased questions and to
+0.750 on author-coined terms. `--fold-adjacent` collapses a passage returned as
+three chunks; `--context` and `distill read` fetch the neighbours a chunk
+boundary hid; `--arms` reports what each instrument found instead of fusing them
+into one score, because fusion measured *worse* than its better arm.
+
+**The corpus vocabulary became an instrument in its own right.** `suggest`
+reached every read surface, `--expand` rewrites a query into the forms the index
+actually holds, and `NearTerms` answers "did you mean" from the dictionary
+itself — repairing both a misspelling and a declension expansion cannot reach.
+Twice during this work the deciding fact came from raw term frequencies before
+any search ran.
+
+**The knowledge graph was measured and demoted.** A full digest pass produced
+56% generic edges on one corpus and 98.8% on another, and not one pair in 2538
+was ever answered "none". `search --clarify` replaces it for the question people
+actually ask — "does anything here disagree?" — bounded to the hits returned and
+stored nowhere. The batch digester remains, with scoping (`--partition`,
+`--exclude-type`, `--min-similarity`), progress, and self-healing edges.
+
+**Measurement arrived, and immediately paid for itself.** `distill eval` now
+varies every knob that changes a result, and its first runs found a shipped FTS5
+syntax bug, a metric that scored visible answers as misses, and the AND defect
+above. The project's first numbers are in these notes, with their bias stated.
+
+Sessions gained real provenance (`repo`, `session_id`, `author`), ingest and
+digest gained progress indicators, and `docs/DOMAIN-PROFILES.md` records what
+two corpora say about tuning any of this per domain.
+
+### The dictionary knows what you meant
 
 Prefix expansion has two blind spots, and they turned out to be one blind spot:
 
@@ -28,7 +65,7 @@ is Levenshtein with a ceiling — one edit for short tokens, two from seven rune
 up — and ties break on document frequency. Tokens under four runes are skipped
 entirely: at that length one edit covers most of a dictionary.
 
-## Unreleased — an empty MATCH is a result, not a crash
+### An empty MATCH is a result, not a crash
 
 Asking a plain question about a place the corpus spells differently —
 `Найди описание Арголенда`, where the book has *Арголанда* — dropped every
@@ -54,7 +91,7 @@ it is easy to assume otherwise:
   from a stem and least from an inflected form — the opposite of how a person
   writes a question.
 
-## Unreleased — query tokens keep their punctuation no longer
+### Query tokens keep their punctuation no longer
 
 `ExpandQuery` split on whitespace alone, so a written question carried its
 punctuation into the tokens. The FTS tokenizer never produces such a term, so
@@ -83,7 +120,7 @@ a novel the protagonist's name is a **stop word**. `снеер` occurs in 229 of
 chunks (IDF 0.56) and is dropped as weak — correctly. The more central the
 character, the worse their name works as a search key.
 
-## Unreleased — fetch the neighbourhood, not just fold it
+### Fetch the neighbourhood, not just fold it
 
 A chunk boundary does not respect meaning, and which side of one a query reaches
 depends on which side it happens to resemble. Measured on the same passage of a
@@ -106,7 +143,7 @@ one query per returned hit rather than per candidate. Off by default.
 `distill-server read` and `GET /read`, but the local CLI had no way to look at a
 chunk's surroundings at all.
 
-## Unreleased — `search --arms`: report the instruments, not a fused score
+### `search --arms`: report the instruments, not a fused score
 
 The default hybrid mode fuses the keyword and vector arms with RRF into one
 number. Measured, that fusion was **worse than the better arm alone** (hit@5
@@ -133,7 +170,7 @@ advance.
 
 `--arms` defaults `--match` to `any`, because an AND-ed question scores 0.000.
 
-## Two reporting defects fixed on the first run
+#### Two reporting defects fixed on the first run
 
 - **Short tokens were prefix-expanded**, so `на` reached `надо`, `нас`, `над`,
   `нам` — neighbours that share spelling and nothing else. Tokens under four
@@ -149,7 +186,7 @@ the query — a term matching nothing contributes nothing, a flood term
 contributes noise. Under `all` they are kept, because removing a token there
 widens the query to whatever the rest matched.
 
-## Unreleased — look at the chunk set, not only the distance
+### Look at the chunk set, not only the distance
 
 Vector retrieval returns a **place**, not a set of occurrences: the cosine
 neighbours of a chunk are largely its physical neighbours, because chunks
@@ -190,7 +227,7 @@ folding credits rank 1 for a run containing the answer anywhere in it. That is
 semantically right (the caller sees the passage first) but it is not the same
 statement as "the exact chunk ranked first".
 
-## Unreleased — eval measures the shipped configuration, and found two bugs
+### Eval measures the shipped configuration, and found two bugs
 
 `distill eval` could only vary `--mode`. Every other knob that changes what a
 search returns — `--expand`, `--cluster`, the ranking weights — was absent, so
@@ -221,7 +258,7 @@ Keyword search did not fail because a corpus lacks the words. `чем заним
 the coined word was indexed; `чем` and `занимаются` simply were not in that
 chunk.
 
-## Measured numbers
+#### Measured numbers
 
 Two golden sets over a 400-chunk Russian novel, answers verified by reading
 (`testdata/golden-*.example.json`), hit@5 / MRR:
@@ -255,7 +292,7 @@ first set was deliberately phrased away from the corpus's wording. Indications,
 not a benchmark — but the project's first numbers, and they did not come out the
 way `DIFFERENTIATION.md` assumes.
 
-## Unreleased — clarify on demand instead of digesting the corpus
+### Clarify on demand instead of digesting the corpus
 
 `search --clarify N` cross-checks the top N hits for contradiction and
 supersession, using an LLM, over the pairs a search actually returned. Nothing
@@ -299,7 +336,7 @@ Honest limits, both measured:
 `distill digest` is unchanged and still available, but it is no longer the
 recommended path for answering "does anything here disagree".
 
-## Unreleased — vocabulary-driven query expansion
+### Vocabulary-driven query expansion
 
 `search --expand N` rewrites the keyword arm of a query into the forms the
 corpus actually holds. In an inflected language one written form reaches a
@@ -343,7 +380,7 @@ instead of an open-ended wildcard.
 Also fixes the CLI usage text, which advertised `--type` for `search`; the flag
 is `--filter-type` and passing `--type` aborts.
 
-## Unreleased — similarity floor for digest candidates
+### Similarity floor for digest candidates
 
 `KNNOpts.MinSimilarity` / `digest --min-similarity` drops candidate pairs below
 a cosine floor. kNN returns k neighbours however far away they are, so in a
@@ -386,7 +423,7 @@ Caveat worth recording: mislabelled `supersedes` was also observed at 0.82, so
 the floor reduces the noise without making the relation trustworthy on
 conversational data.
 
-## Unreleased — digest scope: excluded types and self-healing edges
+### Digest scope: excluded types and self-healing edges
 
 Two follow-ups to partition-scoped candidates, both measured on the same
 4382-turn transcript corpus.
@@ -412,7 +449,7 @@ pruned**, i.e. 85% of what earlier unscoped runs had asserted was out of scope.
 `BuildKNNEdgesPartitioned` is folded into `BuildKNNEdgesWith(db, KNNOpts{...})`
 now that scoping has more than one axis.
 
-## Unreleased — partition-scoped kNN candidates
+### Partition-scoped kNN candidates
 
 `BuildKNNEdgesPartitioned(db, k, field)` restricts the L1 geometry to pairs
 sharing a metadata field, exposed as `digest --partition repo` on both binaries.
@@ -433,7 +470,7 @@ fewer documents or a smaller k.
 Documents whose metadata lacks the field fall into one shared partition rather
 than being dropped, so an un-annotated corpus still gets a geometry.
 
-## Unreleased — digest progress
+### Digest progress
 
 A digest pass is the longest-running operation in the tool — thousands of LLM
 round-trips, measured at ~1.9s each (gemma4:12b via Ollama, RTX 3080 Ti 12 GB),
@@ -448,7 +485,7 @@ The status-line printer moved to `cliutil.ProgressLine` now that both binaries
 digest — a progress indicator on only one of them is the same parity gap this
 package exists to close. `embedProgress` is now a thin label over it.
 
-## Unreleased — session provenance
+### Session provenance
 
 A session doc recorded `git_branch` but not which project it came from, so a
 corpus built from several projects' transcripts merged them into one
@@ -472,7 +509,7 @@ Known limitation: `repo` is derived from the working directory *of that turn*,
 so turns recorded while the session had `cd`'d into a subdirectory carry that
 subdirectory's name. The full `cwd` is stored alongside for exact filtering.
 
-## Unreleased — embedding progress
+### Embedding progress
 
 `embedChunks` takes a progress callback and prints `embedding [N/M chunks]` as a
 redrawn status line, following the convention the web crawler already used.
@@ -484,7 +521,7 @@ over the counter. `--json` disables the printer entirely, keeping
 machine-readable output clean. Wired into all three `add` paths: file, `--url`,
 and `--session`.
 
-## Unreleased — vocabulary parity across all read surfaces
+### Vocabulary parity across all read surfaces
 
 `suggest` — the FTS-vocabulary front-door (which terms *actually* exist to
 search for, with IDF marking the ones too common to be useful keys) — existed
@@ -512,7 +549,7 @@ validation, and the readonly contract for the new route. `/suggest` is
 exercised against a *published release*, which also pins that `docs_vocab`
 survives `VACUUM INTO`.
 
-## Unreleased — code review fixes (security, correctness, performance)
+### Code review fixes (security, correctness, performance)
 
 A code review flagged 9 findings; verified each against the actual code
 before fixing (2 turned out to be false positives — see the PR for the
@@ -559,7 +596,7 @@ All fixes are covered by new or extended tests (path-traversal attack
 strings, N+1 batch-resolution edge cases, the FTS/vec filter-symmetry
 regression, `jsonString`'s error path). `go build/vet/test ./...` green.
 
-## Unreleased — CLI/graph duplication cleanup
+### CLI/graph duplication cleanup
 
 A funcfinder-driven duplication audit of `cmd/distill` vs `cmd/distill-server`
 found four near-identical function pairs (~330 lines, half of it copy-pasted)
