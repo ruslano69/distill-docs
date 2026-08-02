@@ -20,6 +20,11 @@ type Expansion struct {
 	// at: a token absent from the corpus and a token deliberately not expanded
 	// look identical without it.
 	Note string `json:"note,omitempty"`
+	// Near holds vocabulary entries within an edit or two of a token the corpus
+	// does not contain — a misspelling, or a declension expansion cannot reach.
+	// Reported, never applied: searching for a word the caller did not write is
+	// the same class of error as silently dropping one they did.
+	Near []Term `json:"near,omitempty"`
 }
 
 // ExpandQuery rewrites a query into the vocabulary the corpus actually uses.
@@ -95,6 +100,16 @@ func ExpandQuery(db *sql.DB, query string, perToken int) ([]Expansion, error) {
 		}
 		e := Expansion{Token: tok}
 		lower := strings.ToLower(tok)
+		if len(terms) == 0 {
+			// Nothing in the index starts with this token. Before reporting it
+			// absent, look for what the corpus does have nearby: the answer is
+			// usually one letter away, and the dictionary is right here.
+			near, err := NearTerms(db, tok, 5)
+			if err != nil {
+				return nil, err
+			}
+			e.Near = near
+		}
 		for _, t := range terms {
 			// The term the caller actually typed is never dropped, however weak:
 			// the filter exists to keep *added* forms from flooding the result,

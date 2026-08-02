@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased — the dictionary knows what you meant
+
+Prefix expansion has two blind spots, and they turned out to be one blind spot:
+
+- **A misspelling is unreachable.** `Арголенда` differs from the book's
+  `Арголанда` by an interior vowel, and no prefix crosses it.
+- **A declined input reaches only forward.** `Арголанда` expands to
+  `арголанда(41)` and stops — `арголанде(24)`, `арголанд(15)`, `арголандец` are
+  siblings, not extensions.
+
+Both are one edit away, and the corpus dictionary is small, local and already
+built. `NearTerms` compares a missing token against it by edit distance:
+
+```
+Арголенда → not in corpus. Did you mean: арголанда(41), арголанде(24), арголанд(15), арголандца(2)
+Найди     → not in corpus. Did you mean: найти(11), найду(4)
+```
+
+The suggestions are **reported, never applied**. Searching for a word the caller
+did not write is the same class of error as silently dropping one they did.
+
+Candidates come from a short prefix (3–4 runes) plus a length window, because
+the wrong letter can be anywhere: the first attempt kept six runes of
+`арголенда` and so never saw `арголанда`, which differs at the sixth. Distance
+is Levenshtein with a ceiling — one edit for short tokens, two from seven runes
+up — and ties break on document frequency. Tokens under four runes are skipped
+entirely: at that length one edit covers most of a dictionary.
+
 ## Unreleased — an empty MATCH is a result, not a crash
 
 Asking a plain question about a place the corpus spells differently —
