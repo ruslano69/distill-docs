@@ -44,7 +44,7 @@ func main() {
 	// Collect args up to (not including) the action word.
 	var preAction, postAction []string
 	foundAction := false
-	actions := map[string]bool{"init": true, "add": true, "search": true, "suggest": true, "count": true, "eval": true, "digest": true, "graph": true, "config": true}
+	actions := map[string]bool{"init": true, "add": true, "search": true, "suggest": true, "read": true, "count": true, "eval": true, "digest": true, "graph": true, "config": true}
 	for i, a := range os.Args[1:] {
 		if actions[a] {
 			preAction = os.Args[1 : i+1]
@@ -72,6 +72,8 @@ func main() {
 		runSearch(*dbPath, postAction)
 	case "suggest":
 		runSuggest(*dbPath, postAction)
+	case "read":
+		runRead(*dbPath, postAction)
 	case "count":
 		runCount(*dbPath, postAction)
 	case "eval":
@@ -608,6 +610,7 @@ func runSearch(dbPath string, args []string) {
 	graph := fs.Int("graph", 0, "graph-aware: annotate each hit with up to N typed L2 relations (0 = off)")
 	cluster := fs.Bool("cluster", false, "collapse duplicate hits into their top-ranked representative")
 	fold := fs.Int64("fold-adjacent", 0, "collapse neighbouring chunks (ids within N) into one hit, so k slots hold k passages instead of one repeated")
+	ctxChunks := fs.Int("context", 0, "attach N chunks on each side of every hit — the answer often sits just past the chunk that matched")
 	arms := fs.Bool("arms", false, "report each retrieval arm separately with its provenance instead of fusing them into one ranking")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	fs.Parse(args)
@@ -690,6 +693,7 @@ func runSearch(dbPath string, args []string) {
 				RoleAffinity: *roleAffinity, ExcludeSuperseded: *excludeSuperseded,
 			},
 			GraphExpand:  *graph,
+			Context:      *ctxChunks,
 			Cluster:      *cluster,
 			FoldAdjacent: *fold,
 		})
@@ -1016,6 +1020,13 @@ func printResults(results []knowledge.Result, asJSON bool) {
 		if len(r.Folded) > 0 {
 			fmt.Printf("      ⊕ folds %s (duplicates)\n", strings.Join(r.Folded, ", "))
 		}
+		for _, c := range r.Context {
+			side := "↑"
+			if c.ID > r.ID {
+				side = "↓"
+			}
+			fmt.Printf("      %s %-14s %s\n", side, c.Slug(), cliutil.Truncate(strings.ReplaceAll(c.Content, "\n", " "), 100))
+		}
 		for _, rel := range r.Relations {
 			arrow := fmt.Sprintf("→ %s → %s", rel.Kind, rel.TargetSlug)
 			if !rel.Outgoing {
@@ -1034,6 +1045,7 @@ Actions:
   init    Create or verify the knowledge base
   add     Add a document
   search  Search documents
+  read    Print a chunk with its surrounding chunks
   suggest Look up which terms actually exist in the FTS vocabulary (+IDF) before searching
   count   Print total document count
   config  Set/print per-corpus ingest defaults (chunk-size/overlap/type/author/strip-runes)
@@ -1047,6 +1059,7 @@ Usage:
   distill [--db <path>] add    --url  <https://...>      [--type <t>] [--chunk-size N] [--max-pages N] [--embed-model <m>] [--json]
   distill [--db <path>] search --query <q>               [--embedding <floats> | --embed-model <m>] [--mode fts|vec|hybrid|regex] [--arms] [--expand N] [--clarify N --clarify-model <m> --clarify-gap N] [--filter-type --topic --role] [--recency-window --recency-weight --priority-weight --pinned-boost --role-affinity --exclude-superseded] [--limit N] [--json]
   distill [--db <path>] suggest --prefix <p>              [--relative-to <type>] [--numbers] [--limit N] [--json]   (FTS vocabulary + IDF; pure-digit tokens filtered unless --numbers)
+  distill [--db <path>] read   --id <N>                  [--context K] [--json]   (a chunk and its neighbours)
   distill [--db <path>] count  [--json]
   distill [--db <path>] config [--chunk-size --chunk-overlap --type --author --strip-runes]   (per-corpus ingest defaults; no flags = print; add flags override)
   distill [--db <path>] eval   --golden <set.json>       [--mode fts|vec|hybrid] [--embed-model <m>] [--json]   (retrieval regression: hit@k + MRR)
@@ -1154,4 +1167,46 @@ func flagPassed(fs *flag.FlagSet, name string) bool {
 		}
 	})
 	return seen
+}
+
+// runRead prints a chunk and its neighbours — the "now show me the surrounding
+// text" primitive the server has had all along and the local CLI had not.
+// Search finds the chunk that resembles the query, which is not always the one
+// holding the answer: a scene's description and the name of the person in it sit
+// on opposite sides of a chunk boundary, and a query about the behaviour lands
+// on one, a query about the name on the other.
+func runRead(dbPath string, args []string) {
+	fs := flag.NewFlagSet("read", flag.ExitOnError)
+	id := fs.Int64("id", 0, "chunk id to read (required; the number in a slug like FICTION-7)")
+	ctx := fs.Int("context", 2, "how many chunks to show on each side")
+	jsonOut := fs.Bool("json", false, "output JSON")
+	fs.Parse(args)
+
+	if *id == 0 {
+		fatalf("--id required")
+	}
+	db, err := knowledge.Open(dbPath)
+	if err != nil {
+		fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	docs, err := knowledge.ReadRange(db, *id, *ctx)
+	if err != nil {
+		fatalf("read: %v", err)
+	}
+	if len(docs) == 0 {
+		fatalf("no chunk with id %d", *id)
+	}
+	if *jsonOut {
+		encodeIndented(docs)
+		return
+	}
+	for _, d := range docs {
+		mark := "  "
+		if d.ID == *id {
+			mark = "→ "
+		}
+		fmt.Printf("%s[%s] %s\n%s\n\n", mark, d.Slug(), d.Title, strings.TrimSpace(d.Content))
+	}
 }
