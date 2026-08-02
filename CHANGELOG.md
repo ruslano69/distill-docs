@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased — digest progress
+
+A digest pass is the longest-running operation in the tool — thousands of LLM
+round-trips, measured at ~1.9s each, so a 9764-pair corpus is roughly five
+hours — and it printed nothing at all until it finished. A running pass was
+indistinguishable from a hung one.
+
+`digest.Options` gains a `Progress` callback, reported once per examined pair,
+**skips included**: a resumed pass is nearly all skips, and a counter that only
+moved on LLM calls would sit at zero through minutes of real work.
+
+The status-line printer moved to `cliutil.ProgressLine` now that both binaries
+digest — a progress indicator on only one of them is the same parity gap this
+package exists to close. `embedProgress` is now a thin label over it.
+
 ## Unreleased — session provenance
 
 A session doc recorded `git_branch` but not which project it came from, so a

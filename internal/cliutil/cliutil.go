@@ -70,6 +70,27 @@ func Truncate(s string, n int) string {
 	return s[:n-3] + "..."
 }
 
+// ProgressLine returns the status-line printer for a long operation, or nil
+// when output must stay machine-readable: with --json a redrawn line on stderr
+// is noise at best, and a caller parsing a combined stream would choke on it.
+// One line, redrawn in place, terminated by a newline when the run completes —
+// the convention the web crawler established. label names the work
+// ("digesting"), unit names what is counted ("pairs").
+//
+// Shared because both binaries digest, and a progress indicator that exists on
+// only one of them is the same parity gap this package was created to close.
+func ProgressLine(out io.Writer, label, unit string, jsonOut bool) func(done, total int) {
+	if jsonOut {
+		return nil
+	}
+	return func(done, total int) {
+		fmt.Fprintf(out, "\r  %s [%d/%d %s]", label, done, total, unit)
+		if done >= total {
+			fmt.Fprintln(out)
+		}
+	}
+}
+
 // PrintTerms renders a vocabulary suggestion table — one term per line with its
 // document frequency, occurrence count, and IDF — marking the terms whose IDF is
 // below the weak-key floor, i.e. the ones that match so much of the corpus they

@@ -2,6 +2,7 @@ package cliutil
 
 import (
 	"bytes"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -103,5 +104,34 @@ func TestPrintTerms_Empty(t *testing.T) {
 	PrintTerms(&buf, nil)
 	if buf.Len() != 0 {
 		t.Errorf("empty terms printed %q, want nothing", buf.String())
+	}
+}
+
+// TestProgressLine covers the shared status line: it redraws in place, closes
+// with a newline exactly when the run completes, and is nil under --json so a
+// piped stream stays clean.
+func TestProgressLine(t *testing.T) {
+	if p := ProgressLine(io.Discard, "digesting", "pairs", true); p != nil {
+		t.Fatal("--json must disable the status line entirely")
+	}
+
+	var buf bytes.Buffer
+	p := ProgressLine(&buf, "digesting", "pairs", false)
+	if p == nil {
+		t.Fatal("human output should get a printer")
+	}
+	p(1, 3)
+	got := buf.String()
+	if !strings.HasPrefix(got, "\r") || !strings.Contains(got, "digesting [1/3 pairs]") {
+		t.Errorf("mid-run line = %q, want a carriage-returned counter", got)
+	}
+	if strings.Contains(got, "\n") {
+		t.Errorf("mid-run line must not break, or it stops redrawing in place: %q", got)
+	}
+
+	buf.Reset()
+	p(3, 3)
+	if got := buf.String(); !strings.HasSuffix(got, "\n") {
+		t.Errorf("final line = %q, want a trailing newline so later output starts clean", got)
 	}
 }
