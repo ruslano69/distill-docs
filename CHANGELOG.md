@@ -1,5 +1,60 @@
 # Changelog
 
+## Unreleased — an empty MATCH is a result, not a crash
+
+Asking a plain question about a place the corpus spells differently —
+`Найди описание Арголенда`, where the book has *Арголанда* — dropped every
+token (two absent, one misspelt), left an empty MATCH expression, and FTS5
+failed the entire search with a syntax error.
+
+Empty is an ordinary outcome once tokens can be dropped, not a caller error.
+`searchFTSFiltered` now returns no rows for an empty query, at the single choke
+point every caller passes through, and the `--arms` report says which situation
+it is: *"no token of this query exists in the corpus (see vocabulary); nothing
+to match on"* — different from having searched and found nothing.
+
+The same query exposed the boundary of prefix expansion, worth stating because
+it is easy to assume otherwise:
+
+- **A misspelling is unreachable.** `Арголенда` differs from `Арголанда` by one
+  interior vowel; no prefix crosses that. The vector arm still retrieved the
+  right passages — subword embeddings tolerate a typo where a lexical index
+  cannot.
+- **A declined input reaches only forward.** `Арголанда` expands to
+  `арголанда(41)` and stops: `арголанде(24)`, `арголанд(15)`, `арголандец` are
+  siblings, not extensions, so expansion never sees them. Expansion helps most
+  from a stem and least from an inflected form — the opposite of how a person
+  writes a question.
+
+## Unreleased — query tokens keep their punctuation no longer
+
+`ExpandQuery` split on whitespace alone, so a written question carried its
+punctuation into the tokens. The FTS tokenizer never produces such a term, so
+the word arrived as absent from the corpus — and the report said so, confidently
+and wrongly.
+
+Observed on `кто спас Снеера, обеспечив номером в отеле`:
+
+```
+  Снеера,          → (no such term in this corpus; kept as written)
+```
+
+`снеера` appears in **75 documents**. The most valuable token of the query — the
+proper name — was announced missing and dropped from the search. After the fix:
+
+```
+  Снеера           → снеера(75)
+```
+
+Only leading and trailing punctuation goes. Interior marks belong to real corpus
+tokens (`comp-3`, `qwen3-embedding:4b`) and a trailing `*` is the caller's
+deliberate wildcard.
+
+A second observation from the same query, recorded because it is not obvious: in
+a novel the protagonist's name is a **stop word**. `снеер` occurs in 229 of 400
+chunks (IDF 0.56) and is dropped as weak — correctly. The more central the
+character, the worse their name works as a search key.
+
 ## Unreleased — fetch the neighbourhood, not just fold it
 
 A chunk boundary does not respect meaning, and which side of one a query reaches
