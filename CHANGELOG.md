@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased — clarify on demand instead of digesting the corpus
+
+`search --clarify N` cross-checks the top N hits for contradiction and
+supersession, using an LLM, over the pairs a search actually returned. Nothing
+is written to the database: a judgement made about two documents because they
+co-occurred in one result set is evidence about that result set, not a general
+fact about the corpus, and an edge would let it be read later as one.
+
+This exists because a full digest pass was measured to buy almost nothing. On
+the transcript corpus 56% of the edges were `same_topic`/`elaborates`; on a
+novel, **98.8%** were. Worse, across 2538 classified pairs on two corpora,
+**not one was ever answered `none`** — forced to pick from six labels the model
+always picks something, so the generic edges are an artefact of the question
+rather than a finding.
+
+So the question is narrowed and given an honest way out: contradicts,
+supersedes, or none — with `none` stated as the expected answer, and the schema
+enum restricted to those three. Measured on the novel: a descriptive query
+("описание озера и прогулки на лодке") now returns **no findings at all**,
+which the full pass never did for any pair.
+
+Cost is bounded before it is paid: 5 hits → 10 pairs → ~30s on gemma4:12b
+(RTX 3080 Ti 12 GB), against ~30 minutes for the same corpus digested whole.
+
+`--clarify-gap` (default 2) skips pairs whose ids are close. The dominant false
+positive on **both** corpora was adjacency rather than disagreement:
+consecutive chunks of one explanation differ in detail and get called
+contradictory, and consecutive turns of a conversation ("I will check" /
+"checked") get called supersession. Ids are assigned in ingest order, so
+closeness approximates "same passage" for free.
+
+Honest limits, both measured:
+
+- The guard helps but does not solve it. A five-chunk explanatory passage spans
+  id gaps of 1–4, so the default only removes the immediate neighbours; raising
+  `--clarify-gap` to 6 cleared that query entirely, but the right value is
+  corpus-dependent. The real fix needs a source-document id, which the schema
+  does not carry for file ingest.
+- Confidence remains uninformative: every finding, true or false, arrives at
+  0.95. As on both digest runs, it cannot be used as a filter.
+
+`distill digest` is unchanged and still available, but it is no longer the
+recommended path for answering "does anything here disagree".
+
 ## Unreleased — vocabulary-driven query expansion
 
 `search --expand N` rewrites the keyword arm of a query into the forms the
