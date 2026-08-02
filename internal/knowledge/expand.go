@@ -1,0 +1,131 @@
+package knowledge
+
+import (
+	"database/sql"
+	"strings"
+)
+
+// Expansion is one query token and the corpus forms it resolved to.
+//
+// Dropped is kept separate rather than discarded so a caller can show what was
+// left out. An expansion that silently widens a query is the mirror of a
+// threshold that silently narrows one: both decide something invisible to the
+// person asking.
+type Expansion struct {
+	Token   string `json:"token"`
+	Forms   []Term `json:"forms"`
+	Dropped []Term `json:"dropped,omitempty"`
+}
+
+// ExpandQuery rewrites a query into the vocabulary the corpus actually uses.
+//
+// For each token it reads the FTS dictionary for terms starting with that token
+// and keeps the most frequent ones, so a single query form reaches every
+// inflected form that exists: in a Russian corpus "рейзер" is seven distinct
+// index tokens (рейзер, рейзера, рейзеров, рейзеры, рейзерство, рейзинг,
+// рейзинга), and a query written in one of them finds a fraction of the
+// documents.
+//
+// This is not thesaurus expansion: nothing is invented. Only forms present in
+// this index are added, and each arrives with its document frequency and IDF.
+// Weak keys (IDF below WeakKeyIDF) are moved to Dropped rather than added —
+// they match so much of the corpus that including them would flood the result.
+//
+// The expansion is deliberately returned rather than applied: prefix matching is
+// a crude stemmer (probing "машин" surfaces "машинально"), so the caller is
+// expected to show what happened. A wrong expansion should be visible, not
+// suspected.
+//
+// perToken caps the forms added per token (0 = 6). An explicit FTS5 expression
+// is returned unexpanded — the caller wrote the query they meant.
+func ExpandQuery(db *sql.DB, query string, perToken int) ([]Expansion, error) {
+	if perToken <= 0 {
+		perToken = 6
+	}
+	trimmed := strings.TrimSpace(query)
+	if looksLikeFTSExpr(trimmed) {
+		return nil, nil
+	}
+
+	var out []Expansion
+	for _, tok := range strings.Fields(trimmed) {
+		if tok == "AND" || tok == "OR" || tok == "NOT" || strings.HasSuffix(tok, "*") {
+			out = append(out, Expansion{Token: tok})
+			continue
+		}
+		// Ask for more than needed: weak forms are filtered after, and asking
+		// for exactly perToken would let a couple of weak keys crowd out the
+		// sharp forms that survive.
+		terms, err := Suggest(db, tok, perToken*2, false)
+		if err != nil {
+			return nil, err
+		}
+		e := Expansion{Token: tok}
+		lower := strings.ToLower(tok)
+		for _, t := range terms {
+			// The term the caller actually typed is never dropped, however weak:
+			// the filter exists to keep *added* forms from flooding the result,
+			// not to overrule the question. Dropping it would silently answer a
+			// different query — searching "он" would return only "она"/"оно".
+			if t.Term == lower {
+				e.Forms = append([]Term{t}, e.Forms...)
+				continue
+			}
+			if t.Weak() {
+				e.Dropped = append(e.Dropped, t)
+				continue
+			}
+			if len(e.Forms) < perToken {
+				e.Forms = append(e.Forms, t)
+			}
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// ExpandedFTSQuery renders expansions as an FTS5 MATCH expression: the forms of
+// one token are OR-ed together, and the tokens are AND-ed (FTS5's default). A
+// token that matched no vocabulary falls back to itself, so a typo or a word
+// genuinely absent from the corpus still produces the same zero-hit answer it
+// would have without expansion — rather than silently vanishing from the query
+// and widening it to whatever remains.
+func ExpandedFTSQuery(exps []Expansion) string {
+	groups := make([]string, 0, len(exps))
+	for _, e := range exps {
+		if e.Token == "AND" || e.Token == "OR" || e.Token == "NOT" || strings.HasSuffix(e.Token, "*") {
+			groups = append(groups, e.Token)
+			continue
+		}
+		if len(e.Forms) == 0 {
+			groups = append(groups, quoteFTS(e.Token))
+			continue
+		}
+		parts := make([]string, 0, len(e.Forms))
+		for _, f := range e.Forms {
+			parts = append(parts, quoteFTS(f.Term))
+		}
+		if len(parts) == 1 {
+			groups = append(groups, parts[0])
+			continue
+		}
+		groups = append(groups, "("+strings.Join(parts, " OR ")+")")
+	}
+	return strings.Join(groups, " ")
+}
+
+// quoteFTS wraps a term as an FTS5 string literal so punctuation in it cannot
+// be read as query syntax.
+func quoteFTS(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
+// looksLikeFTSExpr reports whether the query is already an explicit FTS5
+// expression that must be passed through untouched.
+func looksLikeFTSExpr(trimmed string) bool {
+	return strings.HasPrefix(trimmed, `"`) ||
+		strings.ContainsAny(trimmed, `()`) ||
+		strings.Contains(trimmed, " AND ") ||
+		strings.Contains(trimmed, " OR ") ||
+		strings.Contains(trimmed, " NOT ")
+}

@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased — vocabulary-driven query expansion
+
+`search --expand N` rewrites the keyword arm of a query into the forms the
+corpus actually holds. In an inflected language one written form reaches a
+fraction of the documents: "рейзер" is seven distinct index tokens (рейзер,
+рейзера, рейзеров, рейзеры, рейзерство, рейзинг, рейзинга). Nothing is
+invented — only terms present in this index are added, each with its document
+frequency and IDF.
+
+The expansion is **computed and shown, not applied silently**:
+
+```
+# query expanded to the corpus's own vocabulary
+  он               -> он(304), она(60), оно(14)
+                      dropped as weak: они(idf 0.95)
+```
+
+Prefix matching is a crude stemmer — probing "машин" surfaces "машинально" —
+so a wrong expansion has to be visible rather than suspected. The same data is
+returned under `--json` (`{"expansion": [...], "results": [...]}`); without the
+flag the output stays the bare array it was, so existing consumers are
+unaffected.
+
+Two rules the implementation exists to enforce:
+
+- **The typed term is never dropped, however weak.** Weak-key filtering narrows
+  what is *added*; it may not overrule the question. Caught in testing: a search
+  for "он" was returning only "она"/"оно" because the term itself fell below the
+  IDF floor.
+- **An unknown token falls back to itself.** A word absent from the corpus still
+  constrains the query, rather than vanishing from it and widening the search to
+  whatever the remaining tokens matched.
+
+Explicit FTS5 expressions (quoted phrases, `OR`, parentheses) pass through
+untouched.
+
+Honest scope: against the existing `--prefix` wildcard this does **not** widen
+recall — `рейзер*` already matches the same documents. What it adds is
+visibility of what was matched, exclusion of flood terms, and exact index terms
+instead of an open-ended wildcard.
+
+Also fixes the CLI usage text, which advertised `--type` for `search`; the flag
+is `--filter-type` and passing `--type` aborts.
+
 ## Unreleased — similarity floor for digest candidates
 
 `KNNOpts.MinSimilarity` / `digest --min-similarity` drops candidate pairs below
