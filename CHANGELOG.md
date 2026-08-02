@@ -1,5 +1,48 @@
 # Changelog
 
+## Unreleased — `search --arms`: report the instruments, not a fused score
+
+The default hybrid mode fuses the keyword and vector arms with RRF into one
+number. Measured, that fusion was **worse than the better arm alone** (hit@5
+0.667 against 0.833), and it destroys the provenance on the way: a caller sees a
+ranked list with no way to tell whether a hit came from an exact term match, a
+semantic neighbourhood, or both — or that the keyword arm found nothing because
+half the question's words are absent from the corpus.
+
+Which instrument decides also varies by question. Over a session of real queries
+the deciding one was, in turn, the **vocabulary** (a frequency ratio — `автомат`
+in 31 documents against `робот` in 2 — settled a question before any search
+ran), the keyword arm, the chunk ids, and the vector arm. It cannot be chosen in
+advance.
+
+`search --arms` therefore runs each arm separately and reports:
+
+- each arm's own ranking, **with the query it actually ran** (not the one typed,
+  once match-mode and expansion have rewritten it);
+- the corpus vocabulary behind every token;
+- an `agreement` section listing documents more than one arm reached — two
+  instruments arriving by different routes is the strongest signal here, and it
+  is precisely what a fused score averages away;
+- a **note instead of silence** when an arm cannot run (no embedding configured).
+
+`--arms` defaults `--match` to `any`, because an AND-ed question scores 0.000.
+
+## Two reporting defects fixed on the first run
+
+- **Short tokens were prefix-expanded**, so `на` reached `надо`, `нас`, `над`,
+  `нам` — neighbours that share spelling and nothing else. Tokens under four
+  runes now get an exact-match lookup only.
+- **An empty expansion could not be read.** "Absent from the corpus" and "not
+  expanded" and "dropped as a flood term" printed identically, so the report
+  said `на → (no such term in this corpus)` about a word in 355 documents.
+  `Expansion.Note` now distinguishes them: `на → dropped as weak (idf 0.12)`,
+  `её → short token: exact match only`.
+
+Under `any`, tokens that match nothing or match everything are now left out of
+the query — a term matching nothing contributes nothing, a flood term
+contributes noise. Under `all` they are kept, because removing a token there
+widens the query to whatever the rest matched.
+
 ## Unreleased — look at the chunk set, not only the distance
 
 Vector retrieval returns a **place**, not a set of occurrences: the cosine

@@ -54,24 +54,26 @@ func TestExpandQuery_FindsInflectedForms(t *testing.T) {
 	}
 }
 
-// TestExpandQuery_KeepsTheTypedTermHoweverWeak guards the rule that the filter
-// may narrow what is *added* but never overrule the question itself. Dropping
-// the typed term would answer a different query.
-func TestExpandQuery_KeepsTheTypedTermHoweverWeak(t *testing.T) {
+// TestExpandQuery_KeepsTheTypedTermUnderAll pins the invariant, which survived a
+// change in how it is reached: a weak term may be moved out of Forms (a flood
+// word adds only noise to an OR query), but under MatchAll the token the caller
+// typed must still constrain the query. Dropping it there would answer a
+// different question — searching "он" would return only "она"/"оно".
+func TestExpandQuery_KeepsTheTypedTermUnderAll(t *testing.T) {
 	db := seedExpandCorpus(t)
 	exps, err := ExpandQuery(db, "он", 6)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(exps[0].Forms) == 0 || exps[0].Forms[0].Term != "он" {
-		t.Fatalf("the typed term must lead the forms, got %+v", exps[0].Forms)
+	if len(exps) != 1 {
+		t.Fatalf("want one expansion, got %+v", exps)
 	}
-	if !exps[0].Forms[0].Weak() {
-		t.Skip("fixture no longer makes 'он' a weak key; the guard is untested")
+	if q := ExpandedFTSQueryMode(exps, MatchAll); !strings.Contains(q, `"он"`) {
+		t.Errorf("MatchAll query %q dropped the term the caller asked for", q)
 	}
-	q := ExpandedFTSQuery(exps)
-	if !strings.Contains(q, `"он"`) {
-		t.Errorf("query %q dropped the term the caller asked for", q)
+	// Under OR the same term is noise and is left out on purpose.
+	if q := ExpandedFTSQueryMode(exps, MatchAny); strings.Contains(q, `"он"`) {
+		t.Errorf("MatchAny query %q kept a flood term", q)
 	}
 }
 

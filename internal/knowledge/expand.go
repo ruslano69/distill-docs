@@ -15,6 +15,10 @@ type Expansion struct {
 	Token   string `json:"token"`
 	Forms   []Term `json:"forms"`
 	Dropped []Term `json:"dropped,omitempty"`
+	// Note explains an empty Forms, which a reader would otherwise have to guess
+	// at: a token absent from the corpus and a token deliberately not expanded
+	// look identical without it.
+	Note string `json:"note,omitempty"`
 }
 
 // ExpandQuery rewrites a query into the vocabulary the corpus actually uses.
@@ -51,6 +55,30 @@ func ExpandQuery(db *sql.DB, query string, perToken int) ([]Expansion, error) {
 	for _, tok := range strings.Fields(trimmed) {
 		if tok == "AND" || tok == "OR" || tok == "NOT" || strings.HasSuffix(tok, "*") {
 			out = append(out, Expansion{Token: tok})
+			continue
+		}
+		// Short tokens are not expanded: prefix matching on a function word
+		// produces neighbours that share only spelling — "на" reaches "надо",
+		// "нас", "над", "нам" — which is noise in the query and noise in the
+		// report a caller reads to judge it.
+		if len([]rune(tok)) < minExpandRunes {
+			// Look the token up anyway: the caller still needs to know whether it
+			// exists and how common it is, even though its prefix is not worth
+			// following.
+			e := Expansion{Token: tok, Note: "short token: exact match only, not expanded"}
+			if terms, err := Suggest(db, tok, 4, true); err == nil {
+				for _, t := range terms {
+					if t.Term != strings.ToLower(tok) {
+						continue
+					}
+					if t.Weak() {
+						e.Dropped = append(e.Dropped, t)
+					} else {
+						e.Forms = append(e.Forms, t)
+					}
+				}
+			}
+			out = append(out, e)
 			continue
 		}
 		// Ask for more than needed: weak forms are filtered after, and asking
@@ -105,6 +133,10 @@ func ExpandQuery(db *sql.DB, query string, perToken int) ([]Expansion, error) {
 //
 // MatchAny ORs the tokens and lets BM25 rank. It is the right default for
 // natural-language input and the wrong one for a precise lookup.
+// minExpandRunes is the shortest token worth expanding by prefix. Below it the
+// prefix carries no morphology, only spelling.
+const minExpandRunes = 4
+
 type MatchMode string
 
 const (
@@ -126,6 +158,13 @@ func ExpandedFTSQueryMode(exps []Expansion, mode MatchMode) string {
 			continue
 		}
 		if len(e.Forms) == 0 {
+			// Under OR a term that matches nothing contributes nothing, and a term
+			// dropped for being too common contributes noise — so neither is worth
+			// emitting. Under AND the token must stay: removing it would widen the
+			// query to whatever the remaining tokens matched.
+			if mode == MatchAny {
+				continue
+			}
 			groups = append(groups, quoteFTS(e.Token))
 			continue
 		}

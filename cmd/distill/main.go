@@ -608,6 +608,7 @@ func runSearch(dbPath string, args []string) {
 	graph := fs.Int("graph", 0, "graph-aware: annotate each hit with up to N typed L2 relations (0 = off)")
 	cluster := fs.Bool("cluster", false, "collapse duplicate hits into their top-ranked representative")
 	fold := fs.Int64("fold-adjacent", 0, "collapse neighbouring chunks (ids within N) into one hit, so k slots hold k passages instead of one repeated")
+	arms := fs.Bool("arms", false, "report each retrieval arm separately with its provenance instead of fusing them into one ranking")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	fs.Parse(args)
 
@@ -629,6 +630,22 @@ func runSearch(dbPath string, args []string) {
 	emb := parseEmbedding(*embeddingRaw)
 	if len(emb) == 0 && *query != "" {
 		emb = embedOne(embed.New(*embedURL, *embedModel), *query)
+	}
+
+	if *arms {
+		// Arms exist for questions, and a question AND-ed over its tokens returns
+		// nothing (measured: hit@5 0.000). Unless the caller asked for a specific
+		// rule, use "any" here and let BM25 rank the partial matches.
+		armMatch := knowledge.MatchMode(*match)
+		if !flagPassed(fs, "match") {
+			armMatch = knowledge.MatchAny
+		}
+		runSearchArms(db, knowledge.ArmsOpts{
+			Query: *query, Embedding: emb, Limit: *limit, Metric: metric,
+			Match: armMatch, Expand: *expand,
+			FoldAdjacent: *fold, PreviewRunes: 110,
+		}, *jsonOut)
+		return
 	}
 
 	// Vocabulary expansion rewrites the keyword arm of the query into the forms
@@ -708,6 +725,54 @@ func runSearch(dbPath string, args []string) {
 	}
 
 	printSearchOutput(results, expansions, conflicts, *jsonOut)
+}
+
+// runSearchArms answers with each instrument's own result rather than a fused
+// ranking. Fusion was measured worse than the better arm (hit@5 0.667 against
+// 0.833) and it discards the provenance a caller needs to judge a hit: whether
+// it came from an exact term match, a semantic neighbourhood, or both.
+func runSearchArms(db *sql.DB, o knowledge.ArmsOpts, jsonOut bool) {
+	res, err := knowledge.SearchArms(db, o)
+	if err != nil {
+		fatalf("arms: %v", err)
+	}
+	if jsonOut {
+		encodeIndented(res)
+		return
+	}
+	if len(res.Vocabulary) > 0 {
+		fmt.Fprintln(os.Stderr, "# vocabulary")
+		printExpansion(res.Vocabulary)
+	}
+	for _, a := range res.Arms {
+		fmt.Printf("── %s", a.Name)
+		if a.Query != "" {
+			fmt.Printf("  %s", cliutil.Truncate(a.Query, 70))
+		}
+		fmt.Println()
+		if a.Note != "" {
+			fmt.Printf("   (%s)\n", a.Note)
+		}
+		if len(a.Hits) == 0 && a.Note == "" {
+			fmt.Println("   (no hits)")
+		}
+		for _, h := range a.Hits {
+			folded := ""
+			if len(h.Folded) > 0 {
+				folded = fmt.Sprintf("  +%d свёрнуто", len(h.Folded))
+			}
+			fmt.Printf("   %d. %-16s %.4f%s\n", h.Rank, h.Slug, h.Score, folded)
+			if h.Preview != "" {
+				fmt.Printf("      %s\n", cliutil.Truncate(h.Preview, 110))
+			}
+		}
+	}
+	if len(res.Agreement) > 0 {
+		fmt.Println("── agreement (both arms)")
+		for _, ag := range res.Agreement {
+			fmt.Printf("   %-16s %v\n", ag.Slug, ag.Ranks)
+		}
+	}
 }
 
 // runSuggest is the vocabulary front-door for the local knowledge base: it
@@ -980,7 +1045,7 @@ Usage:
   distill [--db <path>] add    --title <t> --content <c> [--type <t>] [--meta <json>] [--embedding <floats> | --embed-model <m>] [--json]
   distill [--db <path>] add    --file <path.txt|md|pdf>  [--type <t>] [--chunk-size N] [--chunk-overlap N] [--embed-model <m>] [--json]
   distill [--db <path>] add    --url  <https://...>      [--type <t>] [--chunk-size N] [--max-pages N] [--embed-model <m>] [--json]
-  distill [--db <path>] search --query <q>               [--embedding <floats> | --embed-model <m>] [--mode fts|vec|hybrid|regex] [--expand N] [--clarify N --clarify-model <m> --clarify-gap N] [--filter-type --topic --role] [--recency-window --recency-weight --priority-weight --pinned-boost --role-affinity --exclude-superseded] [--limit N] [--json]
+  distill [--db <path>] search --query <q>               [--embedding <floats> | --embed-model <m>] [--mode fts|vec|hybrid|regex] [--arms] [--expand N] [--clarify N --clarify-model <m> --clarify-gap N] [--filter-type --topic --role] [--recency-window --recency-weight --priority-weight --pinned-boost --role-affinity --exclude-superseded] [--limit N] [--json]
   distill [--db <path>] suggest --prefix <p>              [--relative-to <type>] [--numbers] [--limit N] [--json]   (FTS vocabulary + IDF; pure-digit tokens filtered unless --numbers)
   distill [--db <path>] count  [--json]
   distill [--db <path>] config [--chunk-size --chunk-overlap --type --author --strip-runes]   (per-corpus ingest defaults; no flags = print; add flags override)
@@ -1010,6 +1075,10 @@ func printExpansion(exps []knowledge.Expansion) {
 	}
 	fmt.Fprintln(os.Stderr, "# query expanded to the corpus's own vocabulary")
 	for _, e := range exps {
+		if e.Note != "" && len(e.Forms) == 0 && len(e.Dropped) == 0 {
+			fmt.Fprintf(os.Stderr, "  %-16s → (%s)\n", e.Token, e.Note)
+			continue
+		}
 		if len(e.Forms) == 0 && len(e.Dropped) == 0 {
 			fmt.Fprintf(os.Stderr, "  %-16s → (no such term in this corpus; kept as written)\n", e.Token)
 			continue
@@ -1072,4 +1141,17 @@ func encodeIndented(v any) {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	enc.Encode(v)
+}
+
+// flagPassed reports whether the caller actually set a flag, as opposed to it
+// holding its default — the difference between "use any" and "use the default,
+// which for this subcommand is not the package default".
+func flagPassed(fs *flag.FlagSet, name string) bool {
+	seen := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			seen = true
+		}
+	})
+	return seen
 }
