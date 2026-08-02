@@ -108,3 +108,17 @@ func PrintTerms(out io.Writer, terms []knowledge.Term) {
 		fmt.Fprintf(out, "  %-24s docs=%-5d count=%-5d idf=%.2f%s\n", t.Term, t.Docs, t.Count, t.IDF, mark)
 	}
 }
+
+// SplitCSV parses a comma-separated flag value into trimmed, non-empty items.
+// An empty or whitespace-only value yields nil, so "flag not given" and "flag
+// given as empty" both mean "no items" rather than one empty-string item that
+// would match a document whose type is "".
+func SplitCSV(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}

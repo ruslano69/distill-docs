@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased — digest scope: excluded types and self-healing edges
+
+Two follow-ups to partition-scoped candidates, both measured on the same
+4382-turn transcript corpus.
+
+**`--exclude-type`** keeps whole doc types out of the geometry (`--exclude-type
+thinking`). This is the lever that actually cuts cost, which partitioning was
+not: candidates are k per *participating* document, so removing the 1796
+`thinking` turns removed 41% of the pairs — 9738 → **5783**, about three hours
+instead of five. The kNN build itself dropped from 33s to 11s, the quadratic
+term shrinking with the document count.
+
+**Narrowing the scope now heals the graph instead of orphaning it.** A typed
+edge from an earlier, wider run belongs to a pair that is no longer a candidate,
+so no later pass would ever revisit it: a "supersedes" between two unrelated
+projects would outlive the rule that forbids it. `PruneEdgesOutsideGeometry`
+drops typed edges whose pair the current geometry no longer connects, together
+with their `digest_state` stamps (so the pair is re-asked if it returns to
+scope). `Run` calls it whenever it rebuilds the geometry, and reports the count
+— a run that silently deletes previously asserted relations is indistinguishable
+from one that never wrote them. On the real corpus: **651 typed edges → 96, 555
+pruned**, i.e. 85% of what earlier unscoped runs had asserted was out of scope.
+
+`BuildKNNEdgesPartitioned` is folded into `BuildKNNEdgesWith(db, KNNOpts{...})`
+now that scoping has more than one axis.
+
 ## Unreleased — partition-scoped kNN candidates
 
 `BuildKNNEdgesPartitioned(db, k, field)` restricts the L1 geometry to pairs

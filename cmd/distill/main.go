@@ -202,6 +202,7 @@ func runDigest(dbPath string, args []string) {
 	limit := fs.Int("limit", 0, "stop after classifying this many pairs (0 = all)")
 	rebuildKNN := fs.Bool("rebuild-knn", true, "rebuild the kNN geometry before digesting")
 	partition := fs.String("partition", "", "only pair documents sharing this metadata field (e.g. repo) — keeps a mixed corpus from relating unrelated projects")
+	excludeTypes := fs.String("exclude-type", "", "comma-separated doc types kept out of the graph entirely (e.g. thinking) — the only lever that actually cuts cost")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	fs.Parse(args)
 
@@ -220,7 +221,8 @@ func runDigest(dbPath string, args []string) {
 		fmt.Fprintf(os.Stderr, "digesting with %s (k=%d, min-confidence=%.2f)…\n", *model, *k, *minConf)
 	}
 	rep, err := digest.Run(context.Background(), db, client, digest.Options{
-		K: *k, MinConfidence: *minConf, EnsureKNN: *rebuildKNN, Limit: *limit, Partition: *partition,
+		K: *k, MinConfidence: *minConf, EnsureKNN: *rebuildKNN, Limit: *limit,
+		Partition: *partition, ExcludeTypes: cliutil.SplitCSV(*excludeTypes),
 		Progress: cliutil.ProgressLine(os.Stderr, "digesting", "pairs", *jsonOut),
 	})
 	if err != nil {

@@ -29,36 +29,56 @@ type Edge struct {
 // (supersedes/contradicts/...) under different kinds, leaving the knn layer
 // intact.
 func BuildKNNEdges(db *sql.DB, k int) (int, error) {
-	return BuildKNNEdgesPartitioned(db, k, "")
+	return BuildKNNEdgesWith(db, KNNOpts{K: k})
 }
 
-// BuildKNNEdgesPartitioned is BuildKNNEdges restricted to pairs that share a
-// metadata field: with partitionKey="repo", a document is only ever paired with
-// documents from the same repository.
-//
-// This exists because unrestricted geometry manufactures nonsense on a
-// heterogeneous corpus. Measured on a transcript corpus holding two unrelated
-// projects, the digester classified 159 cross-repository pairs as "supersedes"
-// versus 45 within a repository — an ordering claim between two projects that
-// never knew about each other, which cannot be true and would demote correct
-// documents at query time. Restricting candidates is therefore a correctness
-// fix first and a cost saving second (it also drops the cost from O(N^2) to the
-// sum of the partitions' squares).
-//
-// A document whose metadata lacks the field falls into one shared "" partition
-// rather than being dropped, so an un-annotated corpus still gets a geometry.
-// partitionKey="" reproduces the unrestricted behavior.
-func BuildKNNEdgesPartitioned(db *sql.DB, k int, partitionKey string) (int, error) {
+// KNNOpts scopes which documents take part in the geometry and which of them
+// may be paired with each other. The zero value reproduces the unrestricted
+// build.
+type KNNOpts struct {
+	K int
+
+	// Partition names a metadata field documents must share to be paired
+	// ("repo"). Unrestricted geometry manufactures nonsense on a heterogeneous
+	// corpus: measured on a transcript corpus holding two unrelated projects,
+	// the digester classified 159 cross-repository pairs as "supersedes" versus
+	// 45 within a repository — an ordering claim between projects that never
+	// knew about each other, which would demote correct documents at query time.
+	//
+	// A document whose metadata lacks the field falls into one shared ""
+	// partition rather than being dropped, so an un-annotated corpus still gets
+	// a geometry.
+	Partition string
+
+	// ExcludeTypes are doc types that take no part in the geometry at all —
+	// neither as a neighbor nor as a subject. Excluding a type is the only
+	// lever that actually reduces digest cost, since candidates are k per
+	// participating document: dropping the `thinking` turns of a transcript
+	// corpus removes 41% of the documents and therefore 41% of the LLM calls.
+	// Partitioning does not do this (it changes which neighbors are chosen, not
+	// how many pairs exist).
+	ExcludeTypes []string
+}
+
+// BuildKNNEdgesWith is BuildKNNEdges with the geometry scoped by opts.
+func BuildKNNEdgesWith(db *sql.DB, opts KNNOpts) (int, error) {
+	k := opts.K
 	if k <= 0 {
 		k = 5
 	}
 
-	query := `SELECT doc_id, embedding, '' FROM docs_vec`
+	query := `SELECT v.doc_id, v.embedding, '' FROM docs_vec v JOIN docs d ON d.id = v.doc_id`
 	var args []any
-	if partitionKey != "" {
+	if opts.Partition != "" {
 		query = `SELECT v.doc_id, v.embedding, COALESCE(json_extract(d.metadata, '$.' || ?), '')
 		           FROM docs_vec v JOIN docs d ON d.id = v.doc_id`
-		args = append(args, partitionKey)
+		args = append(args, opts.Partition)
+	}
+	if len(opts.ExcludeTypes) > 0 {
+		query += ` WHERE d.type NOT IN (?` + strings.Repeat(`,?`, len(opts.ExcludeTypes)-1) + `)`
+		for _, t := range opts.ExcludeTypes {
+			args = append(args, t)
+		}
 	}
 	rows, err := db.Query(query, args...)
 	if err != nil {
@@ -336,4 +356,49 @@ func UpsertTypedEdge(tx *sql.Tx, e Edge) error {
 		 VALUES(?,?,?,?,?,?,?,?)`,
 		e.Src, e.Dst, e.Weight, e.Kind, e.Status, e.Rationale, e.Model, e.UpdatedAt)
 	return err
+}
+
+// PruneEdgesOutsideGeometry deletes typed (non-knn) edges whose pair is no
+// longer connected by the kNN geometry, together with the digest_state stamps
+// that would keep them from ever being re-examined.
+//
+// It exists because narrowing the digest scope (a partition, an excluded type)
+// silently orphans the edges an earlier, wider run wrote: those pairs stop being
+// candidates, so no later pass revisits them, and a relation the current scope
+// forbids — a "supersedes" between two unrelated projects — would otherwise
+// outlive the rule that now forbids it. Returns the number of edges removed.
+func PruneEdgesOutsideGeometry(db *sql.DB) (int, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	const orphan = `
+	  (src, dst) IN (
+	    SELECT e.src, e.dst FROM edges e
+	     WHERE e.kind != 'knn'
+	       AND NOT EXISTS (
+	         SELECT 1 FROM edges g
+	          WHERE g.kind = 'knn'
+	            AND ((g.src = e.src AND g.dst = e.dst) OR (g.src = e.dst AND g.dst = e.src))))`
+
+	res, err := tx.Exec(`DELETE FROM edges WHERE kind != 'knn' AND` + orphan)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+
+	// Stamps are keyed (lo,hi); drop those with no surviving geometry so a later
+	// pass re-asks if the pair ever comes back into scope.
+	if _, err := tx.Exec(`
+	  DELETE FROM digest_state
+	   WHERE NOT EXISTS (
+	     SELECT 1 FROM edges g
+	      WHERE g.kind = 'knn'
+	        AND ((g.src = digest_state.src AND g.dst = digest_state.dst)
+	          OR (g.src = digest_state.dst AND g.dst = digest_state.src)))`); err != nil {
+		return 0, err
+	}
+	return int(n), tx.Commit()
 }

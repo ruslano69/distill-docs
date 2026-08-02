@@ -210,6 +210,12 @@ type Options struct {
 	// be true. Only meaningful together with EnsureKNN, which builds the
 	// geometry the candidates come from.
 	Partition string
+
+	// ExcludeTypes keeps documents of these types out of the geometry entirely
+	// (e.g. "thinking"). This is the lever that actually reduces cost: candidates
+	// are k per participating document, so removing 41% of the documents removes
+	// 41% of the LLM calls. Partition does not — see its note.
+	ExcludeTypes []string
 	Limit         int     // stop after classifying this many pairs (0 = no cap)
 	Now           func() int64
 
@@ -229,6 +235,7 @@ type Report struct {
 	EdgesWritten int            // typed edges created (kind != none, above threshold)
 	ByKind       map[string]int // count per relation kind
 	Errors       int            // pairs the LLM/parse failed on (skipped, not fatal)
+	Pruned       int            // stale typed edges dropped because their pair is no longer in scope
 }
 
 // PrintReport renders a Report the way every CLI face of the digester
@@ -243,7 +250,8 @@ func PrintReport(w io.Writer, rep Report, jsonOut bool) {
 		enc.SetIndent("", "  ")
 		enc.Encode(map[string]any{
 			"candidates": rep.Candidates, "skipped": rep.Skipped, "classified": rep.Classified,
-			"edges_written": rep.EdgesWritten, "errors": rep.Errors, "by_kind": rep.ByKind,
+			"edges_written": rep.EdgesWritten, "errors": rep.Errors, "pruned": rep.Pruned,
+			"by_kind": rep.ByKind,
 		})
 		return
 	}

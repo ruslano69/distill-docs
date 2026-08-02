@@ -131,11 +131,11 @@ func TestViewRelations_BatchResolvesDistinctAndDuplicateTargets(t *testing.T) {
 	}
 }
 
-// TestBuildKNNEdgesPartitioned_NeverCrossesPartitions is the correctness guard
+// TestBuildKNNEdgesWith_NeverCrossesPartitions is the correctness guard
 // the option exists for: on a corpus holding two unrelated projects, geometry
 // that pairs across them lets the digester assert relations — "supersedes"
 // above all — between documents that never knew about each other.
-func TestBuildKNNEdgesPartitioned_NeverCrossesPartitions(t *testing.T) {
+func TestBuildKNNEdgesWith_NeverCrossesPartitions(t *testing.T) {
 	db := openDB(t)
 	// Two projects, deliberately with near-identical text so cosine alone would
 	// happily pair them across the boundary.
@@ -154,7 +154,7 @@ func TestBuildKNNEdgesPartitioned_NeverCrossesPartitions(t *testing.T) {
 
 	repoOf := map[int64]string{a1: "alpha", a2: "alpha", b1: "beta", b2: "beta"}
 
-	if _, err := BuildKNNEdgesPartitioned(db, 3, "repo"); err != nil {
+	if _, err := BuildKNNEdgesWith(db, KNNOpts{K: 3, Partition: "repo"}); err != nil {
 		t.Fatalf("partitioned build: %v", err)
 	}
 	rows, err := db.Query(`SELECT src, dst FROM edges WHERE kind='knn'`)
@@ -190,9 +190,9 @@ func TestBuildKNNEdgesPartitioned_NeverCrossesPartitions(t *testing.T) {
 	}
 }
 
-// TestBuildKNNEdgesPartitioned_MissingFieldSharesOnePartition proves an
+// TestBuildKNNEdgesWith_MissingFieldSharesOnePartition proves an
 // un-annotated corpus still gets a geometry instead of silently losing it.
-func TestBuildKNNEdgesPartitioned_MissingFieldSharesOnePartition(t *testing.T) {
+func TestBuildKNNEdgesWith_MissingFieldSharesOnePartition(t *testing.T) {
 	db := openDB(t)
 	if _, err := Add(db, "x", "one", "note", "{}", []float32{1, 0}); err != nil {
 		t.Fatal(err)
@@ -200,11 +200,127 @@ func TestBuildKNNEdgesPartitioned_MissingFieldSharesOnePartition(t *testing.T) {
 	if _, err := Add(db, "y", "two", "note", "{}", []float32{0.9, 0.1}); err != nil {
 		t.Fatal(err)
 	}
-	n, err := BuildKNNEdgesPartitioned(db, 3, "repo")
+	n, err := BuildKNNEdgesWith(db, KNNOpts{K: 3, Partition: "repo"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n == 0 {
 		t.Error("docs without the field should still pair with each other, got no edges")
+	}
+}
+
+// TestBuildKNNEdgesWith_ExcludeTypes proves an excluded type takes no part in
+// the geometry at all — neither as subject nor as neighbor. This is the lever
+// that actually cuts digest cost, since candidates are k per participating
+// document.
+func TestBuildKNNEdgesWith_ExcludeTypes(t *testing.T) {
+	db := openDB(t)
+	mk := func(title, typ string, v []float32) int64 {
+		id, err := Add(db, title, "shared wording about indexing", typ, "{}", v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a := mk("a", "assistant", []float32{1, 0})
+	b := mk("b", "assistant", []float32{0.99, 0.1})
+	th := mk("t", "thinking", []float32{1, 0.01})
+
+	if _, err := BuildKNNEdgesWith(db, KNNOpts{K: 5, ExcludeTypes: []string{"thinking"}}); err != nil {
+		t.Fatal(err)
+	}
+	var touching int
+	db.QueryRow(`SELECT COUNT(*) FROM edges WHERE kind='knn' AND (src=? OR dst=?)`, th, th).Scan(&touching)
+	if touching != 0 {
+		t.Errorf("excluded doc appears in %d edges, want none", touching)
+	}
+	var between int
+	db.QueryRow(`SELECT COUNT(*) FROM edges WHERE kind='knn' AND src=? AND dst=?`, a, b).Scan(&between)
+	if between == 0 {
+		t.Error("the remaining docs should still be neighbors")
+	}
+}
+
+// TestPruneEdgesOutsideGeometry covers the self-healing step: when a narrower
+// scope stops producing a pair, the typed edge an earlier wider run wrote must
+// go, along with its digest_state stamp — otherwise a claim the current rules
+// forbid lives in the base forever, unreachable by any later pass.
+func TestPruneEdgesOutsideGeometry(t *testing.T) {
+	db := openDB(t)
+	mk := func(title, repo string, v []float32) int64 {
+		id, err := Add(db, title, "text", "note", `{"repo":"`+repo+`"}`, v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a := mk("a", "alpha", []float32{1, 0})
+	b := mk("b", "beta", []float32{0.99, 0.05})
+
+	// A typed edge from a previous, unpartitioned run, plus its stamp.
+	tx, _ := db.Begin()
+	if err := UpsertTypedEdge(tx, Edge{Src: a, Dst: b, Weight: 0.9, Kind: "supersedes", Status: "proposed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkDigested(tx, a, b, "fp", 1); err != nil {
+		t.Fatal(err)
+	}
+	tx.Commit()
+
+	// Re-scope: partitioned geometry can no longer connect the two repos.
+	if _, err := BuildKNNEdgesWith(db, KNNOpts{K: 5, Partition: "repo"}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := PruneEdgesOutsideGeometry(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("pruned %d edges, want 1", n)
+	}
+	var typed, stamps int
+	db.QueryRow(`SELECT COUNT(*) FROM edges WHERE kind!='knn'`).Scan(&typed)
+	db.QueryRow(`SELECT COUNT(*) FROM digest_state`).Scan(&stamps)
+	if typed != 0 {
+		t.Errorf("%d out-of-scope typed edges survived", typed)
+	}
+	if stamps != 0 {
+		t.Errorf("%d stamps survived; the pair could never be re-asked", stamps)
+	}
+}
+
+// TestPruneEdgesOutsideGeometry_KeepsInScope guards the other direction: a
+// typed edge whose pair the geometry still connects must survive, or every
+// digest pass would erase the previous one's work.
+func TestPruneEdgesOutsideGeometry_KeepsInScope(t *testing.T) {
+	db := openDB(t)
+	a, err := Add(db, "a", "text", "note", `{"repo":"alpha"}`, []float32{1, 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Add(db, "b", "text", "note", `{"repo":"alpha"}`, []float32{0.99, 0.05})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, _ := db.Begin()
+	UpsertTypedEdge(tx, Edge{Src: a, Dst: b, Weight: 0.9, Kind: "elaborates", Status: "proposed"})
+	MarkDigested(tx, a, b, "fp", 1)
+	tx.Commit()
+
+	if _, err := BuildKNNEdgesWith(db, KNNOpts{K: 5, Partition: "repo"}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := PruneEdgesOutsideGeometry(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("pruned %d in-scope edges, want 0", n)
+	}
+	var typed, stamps int
+	db.QueryRow(`SELECT COUNT(*) FROM edges WHERE kind!='knn'`).Scan(&typed)
+	db.QueryRow(`SELECT COUNT(*) FROM digest_state`).Scan(&stamps)
+	if typed != 1 || stamps != 1 {
+		t.Errorf("in-scope edge/stamp lost: edges=%d stamps=%d", typed, stamps)
 	}
 }
