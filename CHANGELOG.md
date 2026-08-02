@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased — session provenance
+
+A session doc recorded `git_branch` but not which project it came from, so a
+corpus built from several projects' transcripts merged them into one
+indistinguishable pile: every repo has a `main`. Measured on a real corpus,
+3112 of 4314 turns carried branch `main` across two different repositories with
+nothing to tell them apart.
+
+`SessionTurn` now carries `SessionID`, read from the transcript's `sessionId`,
+so a single conversation is addressable; `Metadata` emits `session_id`, `cwd`,
+`repo` (via the new `RepoFromCwd`, which splits on either separator because a
+transcript is written on whatever machine ran the session and read anywhere),
+and `author`. `cwd` was already parsed and then silently dropped.
+
+Authorship has no source in the file — a transcript knows the machine
+(`userType: external`), not the person — so `distill add --session` applies
+`--author`, resolved through corpus settings exactly like a file ingest. Absent
+fields stay absent rather than landing as empty strings that a filter would
+match on.
+
+Known limitation: `repo` is derived from the working directory *of that turn*,
+so turns recorded while the session had `cd`'d into a subdirectory carry that
+subdirectory's name. The full `cwd` is stored alongside for exact filtering.
+
 ## Unreleased — embedding progress
 
 `embedChunks` takes a progress callback and prints `embedding [N/M chunks]` as a
