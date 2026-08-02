@@ -55,6 +55,13 @@ type Result struct {
 	// Score is the final rank from the Search re-scoring layer: the base
 	// retrieval score adjusted by recency/priority/pinned/role signals.
 	Score float64
+	// Context holds the chunks immediately around this hit, when the caller asked
+	// for them. A chunk boundary does not respect meaning: a scene's description
+	// and the name of the person in it routinely land on opposite sides of one,
+	// and which side a query reaches depends on which of the two it happens to
+	// resemble. Folding collapses a run that was *found*; this fetches the
+	// neighbours that were *not*.
+	Context []Doc `json:"context,omitempty"`
 	// Snippet is a keyword-in-context excerpt around the matched term(s),
 	// populated by FTS searches via SQLite's snippet() (empty for vec/regex
 	// results, which have no FTS match to center on — callers fall back to

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased — fetch the neighbourhood, not just fold it
+
+A chunk boundary does not respect meaning, and which side of one a query reaches
+depends on which side it happens to resemble. Measured on the same passage of a
+novel:
+
+- *"девушка на лодке которая загорала без топа"* → chunk **6**, which describes
+  her and never names her;
+- *"кто такая Грация"* → chunk **7**, which names her and describes nothing.
+
+Each answer lived in the other chunk. The name occurs exactly once in the whole
+book (IDF 5.99), so the keyword arm pins it precisely — and pins the wrong half.
+
+`--fold-adjacent` cannot help here: it collapses a run that was **found**.
+`search --context N` does the opposite and fetches the neighbours that were
+**not** — N chunks on each side of every hit, after truncation, so the cost is
+one query per returned hit rather than per candidate. Off by default.
+
+**`distill read --id N --context K`** closes a parity gap of the same kind
+`suggest` had at the start: `knowledge.ReadRange` existed and was reachable from
+`distill-server read` and `GET /read`, but the local CLI had no way to look at a
+chunk's surroundings at all.
+
 ## Unreleased — `search --arms`: report the instruments, not a fused score
 
 The default hybrid mode fuses the keyword and vector arms with RRF into one

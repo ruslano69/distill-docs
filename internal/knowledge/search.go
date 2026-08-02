@@ -453,6 +453,11 @@ type SearchOpts struct {
 	// default — the result list is then exactly the ranked order.
 	Cluster bool
 
+	// Context, when > 0, attaches that many chunks on each side of every returned
+	// hit. See Result.Context: retrieval finds the chunk that resembles the
+	// query, which is not always the chunk holding the answer.
+	Context int
+
 	// FoldAdjacent collapses runs of neighbouring chunks (ids within this gap)
 	// into their best-scoring member before truncation, so k slots hold k
 	// distinct passages instead of one passage repeated. 0 (default) leaves the
@@ -650,6 +655,24 @@ func Search(db *sql.DB, o SearchOpts) ([]Result, error) {
 				return nil, err
 			}
 			results[i].Relations = rels
+		}
+	}
+
+	// Neighbourhood fetch, also after truncation: only the hits actually returned
+	// are expanded, so the cost is O(limit) and not O(candidate pool).
+	if o.Context > 0 {
+		for i := range results {
+			around, err := ReadRange(db, results[i].ID, o.Context)
+			if err != nil {
+				return nil, err
+			}
+			ctx := make([]Doc, 0, len(around))
+			for _, d := range around {
+				if d.ID != results[i].ID {
+					ctx = append(ctx, d)
+				}
+			}
+			results[i].Context = ctx
 		}
 	}
 	return results, nil
