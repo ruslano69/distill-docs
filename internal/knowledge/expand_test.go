@@ -238,3 +238,49 @@ func TestMatchAny(t *testing.T) {
 		t.Errorf("expanded MatchAll query = %q, want AND-joined groups", got)
 	}
 }
+
+// TestExpandQuery_StripsPunctuation guards a defect that made the report lie.
+// A written question carries commas and question marks into its tokens, the FTS
+// tokenizer never produces such a term, and so the most valuable word of a query
+// was announced as absent from the corpus and dropped from the search. Observed
+// on "кто спас Снеера, обеспечив номером в отеле": the proper name arrived as
+// "Снеера," and the vocabulary report denied the existence of a name appearing
+// in 75 documents.
+func TestExpandQuery_StripsPunctuation(t *testing.T) {
+	db := seedExpandCorpus(t)
+	exps, err := ExpandQuery(db, "рейзера, поймали?", 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exps) != 2 {
+		t.Fatalf("want two tokens, got %+v", exps)
+	}
+	if exps[0].Token != "рейзера" {
+		t.Errorf("token = %q, want the comma stripped", exps[0].Token)
+	}
+	if len(exps[0].Forms) == 0 {
+		t.Errorf("a real corpus term was reported as absent: %+v", exps[0])
+	}
+	if exps[1].Token != "поймали" {
+		t.Errorf("token = %q, want the question mark stripped", exps[1].Token)
+	}
+}
+
+// TestTrimQueryPunct pins what must survive: interior punctuation belongs to
+// real corpus tokens, and a trailing wildcard is the caller's deliberate syntax.
+func TestTrimQueryPunct(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"Снеера,", "Снеера"},
+		{"«Космос»", "Космос"},
+		{"отеле?", "отеле"},
+		{"comp-3", "comp-3"},
+		{"qwen3-embedding:4b", "qwen3-embedding:4b"},
+		{"рейз*", "рейз*"},
+		{"...", ""},
+		{"слово", "слово"},
+	} {
+		if got := trimQueryPunct(tc.in); got != tc.want {
+			t.Errorf("trimQueryPunct(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

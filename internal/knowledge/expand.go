@@ -3,6 +3,7 @@ package knowledge
 import (
 	"database/sql"
 	"strings"
+	"unicode"
 )
 
 // Expansion is one query token and the corpus forms it resolved to.
@@ -52,7 +53,11 @@ func ExpandQuery(db *sql.DB, query string, perToken int) ([]Expansion, error) {
 	}
 
 	var out []Expansion
-	for _, tok := range strings.Fields(trimmed) {
+	for _, raw := range strings.Fields(trimmed) {
+		tok := trimQueryPunct(raw)
+		if tok == "" {
+			continue
+		}
 		if tok == "AND" || tok == "OR" || tok == "NOT" || strings.HasSuffix(tok, "*") {
 			out = append(out, Expansion{Token: tok})
 			continue
@@ -213,4 +218,23 @@ func looksLikeFTSExpr(trimmed string) bool {
 		strings.Contains(trimmed, " AND ") ||
 		strings.Contains(trimmed, " OR ") ||
 		strings.Contains(trimmed, " NOT ")
+}
+
+// trimQueryPunct strips the punctuation a written question carries into its
+// tokens. Splitting on whitespace alone leaves it attached, and the FTS
+// tokenizer never produces such a term — so the most valuable word of a query
+// can be reported as absent from the corpus and dropped from the search.
+// Observed on "кто спас Снеера, обеспечив номером в отеле": the proper name
+// arrived as "Снеера," and the vocabulary report announced, of a name in 75
+// documents, that there was no such term.
+//
+// Only leading and trailing punctuation goes. Interior marks are part of real
+// corpus tokens (comp-3, qwen3-embedding:4b), and an FTS wildcard is deliberate.
+func trimQueryPunct(tok string) string {
+	return strings.TrimFunc(tok, func(r rune) bool {
+		if r == '*' {
+			return false
+		}
+		return unicode.IsPunct(r) || unicode.IsSpace(r) || unicode.IsSymbol(r)
+	})
 }

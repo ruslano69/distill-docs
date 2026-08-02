@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased — query tokens keep their punctuation no longer
+
+`ExpandQuery` split on whitespace alone, so a written question carried its
+punctuation into the tokens. The FTS tokenizer never produces such a term, so
+the word arrived as absent from the corpus — and the report said so, confidently
+and wrongly.
+
+Observed on `кто спас Снеера, обеспечив номером в отеле`:
+
+```
+  Снеера,          → (no such term in this corpus; kept as written)
+```
+
+`снеера` appears in **75 documents**. The most valuable token of the query — the
+proper name — was announced missing and dropped from the search. After the fix:
+
+```
+  Снеера           → снеера(75)
+```
+
+Only leading and trailing punctuation goes. Interior marks belong to real corpus
+tokens (`comp-3`, `qwen3-embedding:4b`) and a trailing `*` is the caller's
+deliberate wildcard.
+
+A second observation from the same query, recorded because it is not obvious: in
+a novel the protagonist's name is a **stop word**. `снеер` occurs in 229 of 400
+chunks (IDF 0.56) and is dropped as weak — correctly. The more central the
+character, the worse their name works as a search key.
+
 ## Unreleased — fetch the neighbourhood, not just fold it
 
 A chunk boundary does not respect meaning, and which side of one a query reaches
