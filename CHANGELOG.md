@@ -1,5 +1,70 @@
 # Changelog
 
+## Unreleased — eval measures the shipped configuration, and found two bugs
+
+`distill eval` could only vary `--mode`. Every other knob that changes what a
+search returns — `--expand`, `--cluster`, the ranking weights — was absent, so
+the harness measured a configuration nobody runs, and the question it exists to
+settle could not be expressed in it. It now takes `--expand`, `--cluster`,
+`--match`, `--recency-window/-weight` and `--priority-weight`.
+
+Running it found two defects in shipped code.
+
+**FTS5 syntax.** `ExpandedFTSQuery` emitted `("a" OR "b") "c"`; FTS5 accepts
+juxtaposition only between bare phrases, so any expanded query longer than one
+token failed outright. Seven unit tests passed because they asserted the shape
+of the string and never sent it to SQLite. Fixed to an explicit `AND`, with a
+test that runs a multi-token expansion through FTS5.
+
+**Token combining — the largest measured effect of the session.** Every query
+was AND-ed: all tokens had to occur in one chunk. That is right for a keyword
+lookup and fatal for a question, and it discards the purpose of BM25, which
+exists to rank *partial* matches. `--match any` ORs the tokens instead:
+
+| set | fts `all` | fts `any` |
+|---|---|---|
+| paraphrased questions (12) | 0.000 | **0.500** |
+| author-coined terms (8) | 0.000 | **0.750** |
+
+Keyword search did not fail because a corpus lacks the words. `чем занимаются
+обдиралы` returned nothing while `обдиралы` alone found the defining chunk —
+the coined word was indexed; `чем` and `занимаются` simply were not in that
+chunk.
+
+## Measured numbers
+
+Two golden sets over a 400-chunk Russian novel, answers verified by reading
+(`testdata/golden-*.example.json`), hit@5 / MRR:
+
+| configuration | paraphrased (12) | coined terms (8) |
+|---|---|---|
+| fts `all` | 0.000 / 0.000 | 0.000 / 0.000 |
+| fts `any` | 0.500 / 0.253 | 0.750 / 0.542 |
+| fts `any` + expand | 0.333 / 0.181 | 0.500 / 0.354 |
+| vec | **0.833 / 0.607** | 0.875 / 0.692 |
+| hybrid `any` | 0.667 / 0.514 | 0.750 / 0.562 |
+| hybrid `any` + expand | — | **0.875** / 0.546 |
+
+Three results worth stating plainly:
+
+- **Coined vocabulary favours lexical search, as expected but now measured.**
+  Against vectors, keyword search closes from 0.500-vs-0.833 on paraphrases to
+  0.750-vs-0.875 on words the author invented — where an embedder has no learned
+  representation and the index has the term exactly.
+- **Expansion actively hurts under `any`** (0.500 → 0.333; 0.750 → 0.500). OR
+  plus many inflected forms lets documents matching several low-value variants
+  outrank the one that matters. `--expand` is a diagnostic, not a retrieval
+  improvement — it explains *why* a query missed, and should not be combined
+  with `--match any`.
+- **Hybrid can be worse than its best arm** (0.667 against vec's 0.833 on
+  paraphrases). RRF fusion of a weak arm drags the result down, and `hybrid` is
+  the default mode.
+
+Read with their bias: n=12 and n=8, one corpus, one language, prose, and the
+first set was deliberately phrased away from the corpus's wording. Indications,
+not a benchmark — but the project's first numbers, and they did not come out the
+way `DIFFERENTIATION.md` assumes.
+
 ## Unreleased — clarify on demand instead of digesting the corpus
 
 `search --clarify N` cross-checks the top N hits for contradiction and
