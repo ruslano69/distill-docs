@@ -324,3 +324,45 @@ func TestPruneEdgesOutsideGeometry_KeepsInScope(t *testing.T) {
 		t.Errorf("in-scope edge/stamp lost: edges=%d stamps=%d", typed, stamps)
 	}
 }
+
+// TestBuildKNNEdgesWith_MinSimilarity proves the floor removes distant
+// neighbors that kNN would otherwise supply just to fill its k slots. A pair
+// that far apart carries no information about meaning, and the digester was
+// observed labelling such pairs "supersedes" on the strength of conversational
+// adjacency alone.
+func TestBuildKNNEdgesWith_MinSimilarity(t *testing.T) {
+	db := openDB(t)
+	mk := func(title string, v []float32) int64 {
+		id, err := Add(db, title, "text", "note", "{}", v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a := mk("a", []float32{1, 0})
+	near := mk("near", []float32{0.98, 0.2}) // cosine ~0.98
+	far := mk("far", []float32{0, 1})        // cosine ~0
+
+	// Without a floor, k=2 hands `a` both neighbors including the useless one.
+	if _, err := BuildKNNEdgesWith(db, KNNOpts{K: 2}); err != nil {
+		t.Fatal(err)
+	}
+	var withFar int
+	db.QueryRow(`SELECT COUNT(*) FROM edges WHERE kind='knn' AND src=? AND dst=?`, a, far).Scan(&withFar)
+	if withFar == 0 {
+		t.Fatal("fixture proves nothing: the far doc was not a neighbor even unfiltered")
+	}
+
+	if _, err := BuildKNNEdgesWith(db, KNNOpts{K: 2, MinSimilarity: 0.7}); err != nil {
+		t.Fatal(err)
+	}
+	db.QueryRow(`SELECT COUNT(*) FROM edges WHERE kind='knn' AND src=? AND dst=?`, a, far).Scan(&withFar)
+	if withFar != 0 {
+		t.Error("the below-floor neighbor survived")
+	}
+	var withNear int
+	db.QueryRow(`SELECT COUNT(*) FROM edges WHERE kind='knn' AND src=? AND dst=?`, a, near).Scan(&withNear)
+	if withNear != 1 {
+		t.Error("the above-floor neighbor should remain")
+	}
+}

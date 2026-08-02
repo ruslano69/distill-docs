@@ -191,6 +191,7 @@ func runDigestServer(s *truth.Store, args []string) {
 	rebuildKNN := fs.Bool("rebuild-knn", true, "rebuild the kNN geometry before digesting")
 	partition := fs.String("partition", "", "only pair documents sharing this metadata field (e.g. repo) — keeps a mixed corpus from relating unrelated projects")
 	excludeTypes := fs.String("exclude-type", "", "comma-separated doc types kept out of the graph entirely (e.g. thinking) — the only lever that actually cuts cost")
+	minSim := fs.Float64("min-similarity", 0, "drop candidate pairs below this cosine similarity (e.g. 0.7); a relation over an unrelated pair says nothing")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	fs.Parse(args)
 
@@ -209,7 +210,7 @@ func runDigestServer(s *truth.Store, args []string) {
 	}
 	rep, err := digest.Run(context.Background(), db, client, digest.Options{
 		K: *k, MinConfidence: *minConf, EnsureKNN: *rebuildKNN, Limit: *limit,
-		Partition: *partition, ExcludeTypes: cliutil.SplitCSV(*excludeTypes),
+		Partition: *partition, ExcludeTypes: cliutil.SplitCSV(*excludeTypes), MinSimilarity: *minSim,
 	})
 	if err != nil {
 		fatalf("digest: %v", err)

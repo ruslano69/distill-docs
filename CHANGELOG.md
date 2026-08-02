@@ -1,5 +1,48 @@
 # Changelog
 
+## Unreleased — similarity floor for digest candidates
+
+`KNNOpts.MinSimilarity` / `digest --min-similarity` drops candidate pairs below
+a cosine floor. kNN returns k neighbours however far away they are, so in a
+sparse region a document's "nearest" three can all be unrelated — and a relation
+asserted over an unrelated pair says nothing about meaning.
+
+This started as a cost lever and turned into a quality finding. The digester's
+own rationales for `supersedes` below 0.70 similarity, on a transcript corpus:
+
+- "Document B is a request for an action that Document A provides the
+  completion of"
+- "Document B states the old database is removed, which acts upon the action
+  suggested in Document A"
+
+That is request/response adjacency, not supersession. The classifier is reading
+conversational order as an ordering claim about knowledge, and the prompt's
+requirement of explicit deprecation language is not holding. The floor removes
+the band where this dominates.
+
+Measured at k=3 with `--partition repo --exclude-type thinking`:
+
+| floor | pairs | est. run |
+|---|---|---|
+| off | 5783 | ~3.1 h |
+| 0.65 | 4113 | ~2.2 h |
+| 0.70 | 2926 | ~1.5 h |
+| 0.75 | 1662 | ~0.9 h |
+
+Applied after ranking, so it removes distant neighbours rather than letting them
+occupy the k slots a nearer neighbour could have used. Default 0 (off) — the
+right floor is corpus-dependent.
+
+Run estimates above assume **~1.9 s per pair, measured on `gemma4:12b` served by
+Ollama on an RTX 3080 Ti (12 GB)**. The rate is a property of that hardware and
+model, not of the corpus: two independent samples agreed (57 s over 30 pairs;
+15 min over 500), and a third at 3.3 s/pair was discarded — the GPU was busy
+with something else at the time. Quote the hardware whenever quoting the rate.
+
+Caveat worth recording: mislabelled `supersedes` was also observed at 0.82, so
+the floor reduces the noise without making the relation trustworthy on
+conversational data.
+
 ## Unreleased — digest scope: excluded types and self-healing edges
 
 Two follow-ups to partition-scoped candidates, both measured on the same
@@ -9,8 +52,8 @@ Two follow-ups to partition-scoped candidates, both measured on the same
 thinking`). This is the lever that actually cuts cost, which partitioning was
 not: candidates are k per *participating* document, so removing the 1796
 `thinking` turns removed 41% of the pairs — 9738 → **5783**, about three hours
-instead of five. The kNN build itself dropped from 33s to 11s, the quadratic
-term shrinking with the document count.
+instead of five (~1.9 s/pair on gemma4:12b, RTX 3080 Ti 12 GB). The kNN build
+itself dropped from 33s to 11s, the quadratic term shrinking with the count.
 
 **Narrowing the scope now heals the graph instead of orphaning it.** A typed
 edge from an earlier, wider run belongs to a pair that is no longer a candidate,
@@ -50,8 +93,8 @@ than being dropped, so an un-annotated corpus still gets a geometry.
 ## Unreleased — digest progress
 
 A digest pass is the longest-running operation in the tool — thousands of LLM
-round-trips, measured at ~1.9s each, so a 9764-pair corpus is roughly five
-hours — and it printed nothing at all until it finished. A running pass was
+round-trips, measured at ~1.9s each (gemma4:12b via Ollama, RTX 3080 Ti 12 GB),
+so a 9764-pair corpus is roughly five hours — and it printed nothing at all until it finished. A running pass was
 indistinguishable from a hung one.
 
 `digest.Options` gains a `Progress` callback, reported once per examined pair,
