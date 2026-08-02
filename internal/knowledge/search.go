@@ -82,11 +82,7 @@ func BuildFTSQuery(query string, prefix bool) string {
 	// If the query looks like an explicit FTS5 expression, return it as-is:
 	// starts with a phrase quote, contains grouping parens, or uses boolean operators.
 	trimmed := strings.TrimSpace(query)
-	if strings.HasPrefix(trimmed, `"`) ||
-		strings.ContainsAny(trimmed, `()`) ||
-		strings.Contains(trimmed, " AND ") ||
-		strings.Contains(trimmed, " OR ") ||
-		strings.Contains(trimmed, " NOT ") {
+	if looksLikeFTSExpr(trimmed) {
 		return trimmed
 	}
 

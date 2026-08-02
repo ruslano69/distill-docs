@@ -561,6 +561,7 @@ func runSearch(dbPath string, args []string) {
 	filterType := fs.String("filter-type", "", "pre-filter by document type before vector or regex search")
 	limit := fs.Int("limit", 10, "maximum results")
 	prefix := fs.Bool("prefix", true, "auto-append wildcard to FTS tokens (e.g. call → call*)")
+	expand := fs.Int("expand", 0, "expand each query token into the corpus's own vocabulary forms, N per token (0 = off); prints what it expanded to")
 	// Stage-1 facet filters + ranking signals; all optional, zero = off.
 	topic := fs.String("topic", "", "scope to a topic facet")
 	role := fs.String("role", "", "scope to (and, with --role-affinity, boost) a role")
@@ -594,6 +595,26 @@ func runSearch(dbPath string, args []string) {
 	if len(emb) == 0 && *query != "" {
 		emb = embedOne(embed.New(*embedURL, *embedModel), *query)
 	}
+
+	// Vocabulary expansion rewrites the keyword arm of the query into the forms
+	// the corpus actually holds. Applied here rather than inside Search so the
+	// caller can show the result: a widened query that nobody sees is as opaque
+	// as a threshold that quietly narrows one.
+	ftsQuery, ftsPrefix := *query, *prefix
+	var expansions []knowledge.Expansion
+	if *expand > 0 && *query != "" && *mode != "regex" {
+		expansions, err = knowledge.ExpandQuery(db, *query, *expand)
+		if err != nil {
+			fatalf("expand: %v", err)
+		}
+		if len(expansions) > 0 {
+			ftsQuery = knowledge.ExpandedFTSQuery(expansions)
+			ftsPrefix = false // the forms are exact terms from the index
+		}
+		if !*jsonOut {
+			printExpansion(expansions)
+		}
+	}
 	var results []knowledge.Result
 	if *mode == "regex" {
 		if *query == "" {
@@ -605,8 +626,8 @@ func runSearch(dbPath string, args []string) {
 			fatalf("--embedding (or --embed-model) required for vec mode")
 		}
 		results, err = knowledge.Search(db, knowledge.SearchOpts{
-			Query: *query, Embedding: emb, Mode: *mode, Metric: metric,
-			Limit: *limit, Prefix: *prefix,
+			Query: ftsQuery, Embedding: emb, Mode: *mode, Metric: metric,
+			Limit: *limit, Prefix: ftsPrefix,
 			Filter: knowledge.Filter{Type: *filterType, Role: *role, Topic: *topic},
 			Rank: knowledge.RankOpts{
 				RecencyWindow: *recencyWindow, RecencyWeight: *recencyWeight,
@@ -620,7 +641,7 @@ func runSearch(dbPath string, args []string) {
 	if err != nil {
 		fatalf("search: %v", err)
 	}
-	printResults(results, *jsonOut)
+	printResultsWithExpansion(results, expansions, *jsonOut)
 }
 
 // runSuggest is the vocabulary front-door for the local knowledge base: it
@@ -780,61 +801,68 @@ func parseEmbedding(raw string) []float32 {
 	return emb
 }
 
+// resultsJSON converts search hits into the machine-readable shape. Split out
+// of printResults so the plain result array and the expansion-wrapped object
+// serialise identically — the same hit must not describe itself differently
+// depending on which flag produced it.
+func resultsJSON(results []knowledge.Result) any {
+
+	type jsonRelation struct {
+		Kind     string  `json:"kind"`
+		Outgoing bool    `json:"outgoing"`
+		Target   string  `json:"target"`
+		Weight   float64 `json:"weight"`
+		Status   string  `json:"status"`
+	}
+	type jsonResult struct {
+		ID           int64          `json:"id"`
+		Slug         string         `json:"slug"`
+		Title        string         `json:"title"`
+		Content      string         `json:"content"`
+		Type         string         `json:"type"`
+		CreatedAt    int64          `json:"created_at"`
+		Metadata     string         `json:"metadata"`
+		Snippet      string         `json:"snippet,omitempty"`
+		FTSRank      float64        `json:"fts_rank,omitempty"`
+		VecDist      float64        `json:"vec_dist,omitempty"`
+		HybridScore  float64        `json:"hybrid_score,omitempty"`
+		Score        float64        `json:"score,omitempty"`
+		Superseded   bool           `json:"superseded,omitempty"`
+		Contradicted bool           `json:"contradicted,omitempty"`
+		Relations    []jsonRelation `json:"relations,omitempty"`
+		Folded       []string       `json:"folded,omitempty"`
+	}
+	out := make([]jsonResult, len(results))
+	for i, r := range results {
+		var rels []jsonRelation
+		for _, rel := range r.Relations {
+			rels = append(rels, jsonRelation{rel.Kind, rel.Outgoing, rel.TargetSlug, rel.Weight, rel.Status})
+		}
+		out[i] = jsonResult{
+			ID:           r.ID,
+			Slug:         r.Slug(),
+			Title:        r.Title,
+			Content:      r.Content,
+			Type:         r.Type,
+			CreatedAt:    r.CreatedAt,
+			Metadata:     r.Metadata,
+			Snippet:      r.Snippet,
+			FTSRank:      r.FTSRank,
+			VecDist:      r.VecDist,
+			HybridScore:  r.HybridScore,
+			Score:        r.Score,
+			Superseded:   r.Superseded(),
+			Contradicted: r.Contradicted(),
+			Relations:    rels,
+			Folded:       r.Folded,
+		}
+	}
+	return out
+}
+
 func printResults(results []knowledge.Result, asJSON bool) {
 	if asJSON {
-		type jsonRelation struct {
-			Kind     string  `json:"kind"`
-			Outgoing bool    `json:"outgoing"`
-			Target   string  `json:"target"`
-			Weight   float64 `json:"weight"`
-			Status   string  `json:"status"`
-		}
-		type jsonResult struct {
-			ID           int64          `json:"id"`
-			Slug         string         `json:"slug"`
-			Title        string         `json:"title"`
-			Content      string         `json:"content"`
-			Type         string         `json:"type"`
-			CreatedAt    int64          `json:"created_at"`
-			Metadata     string         `json:"metadata"`
-			Snippet      string         `json:"snippet,omitempty"`
-			FTSRank      float64        `json:"fts_rank,omitempty"`
-			VecDist      float64        `json:"vec_dist,omitempty"`
-			HybridScore  float64        `json:"hybrid_score,omitempty"`
-			Score        float64        `json:"score,omitempty"`
-			Superseded   bool           `json:"superseded,omitempty"`
-			Contradicted bool           `json:"contradicted,omitempty"`
-			Relations    []jsonRelation `json:"relations,omitempty"`
-			Folded       []string       `json:"folded,omitempty"`
-		}
-		out := make([]jsonResult, len(results))
-		for i, r := range results {
-			var rels []jsonRelation
-			for _, rel := range r.Relations {
-				rels = append(rels, jsonRelation{rel.Kind, rel.Outgoing, rel.TargetSlug, rel.Weight, rel.Status})
-			}
-			out[i] = jsonResult{
-				ID:           r.ID,
-				Slug:         r.Slug(),
-				Title:        r.Title,
-				Content:      r.Content,
-				Type:         r.Type,
-				CreatedAt:    r.CreatedAt,
-				Metadata:     r.Metadata,
-				Snippet:      r.Snippet,
-				FTSRank:      r.FTSRank,
-				VecDist:      r.VecDist,
-				HybridScore:  r.HybridScore,
-				Score:        r.Score,
-				Superseded:   r.Superseded(),
-				Contradicted: r.Contradicted(),
-				Relations:    rels,
-				Folded:       r.Folded,
-			}
-		}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		enc.Encode(out)
+		encodeIndented(resultsJSON(results))
 		return
 	}
 	for _, r := range results {
@@ -886,7 +914,7 @@ Usage:
   distill [--db <path>] add    --title <t> --content <c> [--type <t>] [--meta <json>] [--embedding <floats> | --embed-model <m>] [--json]
   distill [--db <path>] add    --file <path.txt|md|pdf>  [--type <t>] [--chunk-size N] [--chunk-overlap N] [--embed-model <m>] [--json]
   distill [--db <path>] add    --url  <https://...>      [--type <t>] [--chunk-size N] [--max-pages N] [--embed-model <m>] [--json]
-  distill [--db <path>] search --query <q>               [--embedding <floats> | --embed-model <m>] [--mode fts|vec|hybrid|regex] [--type --topic --role] [--recency-window --recency-weight --priority-weight --pinned-boost --role-affinity --exclude-superseded] [--limit N] [--json]
+  distill [--db <path>] search --query <q>               [--embedding <floats> | --embed-model <m>] [--mode fts|vec|hybrid|regex] [--expand N] [--filter-type --topic --role] [--recency-window --recency-weight --priority-weight --pinned-boost --role-affinity --exclude-superseded] [--limit N] [--json]
   distill [--db <path>] suggest --prefix <p>              [--relative-to <type>] [--numbers] [--limit N] [--json]   (FTS vocabulary + IDF; pure-digit tokens filtered unless --numbers)
   distill [--db <path>] count  [--json]
   distill [--db <path>] config [--chunk-size --chunk-overlap --type --author --strip-runes]   (per-corpus ingest defaults; no flags = print; add flags override)
@@ -905,4 +933,55 @@ Auto-embedding: --embed-model <ollama-model> (e.g. qwen3-embedding:0.6b) embeds 
 func fatalf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "error: "+format+"\n", args...)
 	os.Exit(1)
+}
+
+// printExpansion shows what the query became. The dropped weak keys are listed
+// too: "why didn't it find X" is usually answered by a term that was left out,
+// and that answer should not require reading the source.
+func printExpansion(exps []knowledge.Expansion) {
+	if len(exps) == 0 {
+		return
+	}
+	fmt.Fprintln(os.Stderr, "# query expanded to the corpus's own vocabulary")
+	for _, e := range exps {
+		if len(e.Forms) == 0 && len(e.Dropped) == 0 {
+			fmt.Fprintf(os.Stderr, "  %-16s → (no such term in this corpus; kept as written)\n", e.Token)
+			continue
+		}
+		forms := make([]string, 0, len(e.Forms))
+		for _, f := range e.Forms {
+			forms = append(forms, fmt.Sprintf("%s(%d)", f.Term, f.Docs))
+		}
+		fmt.Fprintf(os.Stderr, "  %-16s → %s\n", e.Token, strings.Join(forms, ", "))
+		if len(e.Dropped) > 0 {
+			dropped := make([]string, 0, len(e.Dropped))
+			for _, d := range e.Dropped {
+				dropped = append(dropped, fmt.Sprintf("%s(idf %.2f)", d.Term, d.IDF))
+			}
+			fmt.Fprintf(os.Stderr, "  %-16s   dropped as weak: %s\n", "", strings.Join(dropped, ", "))
+		}
+	}
+}
+
+// printResultsWithExpansion prints the hits, and under --json wraps them with
+// the expansion so a machine caller can see the same thing a human does. The
+// bare-array JSON shape is preserved when no expansion happened, so existing
+// consumers are unaffected by a flag they don't pass.
+func printResultsWithExpansion(results []knowledge.Result, exps []knowledge.Expansion, asJSON bool) {
+	if !asJSON || len(exps) == 0 {
+		printResults(results, asJSON)
+		return
+	}
+	encodeIndented(map[string]any{
+		"expansion": exps,
+		"results":   resultsJSON(results),
+	})
+}
+
+// encodeIndented writes v as indented JSON to stdout — the single place the
+// CLI's machine-readable output is formatted.
+func encodeIndented(v any) {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	enc.Encode(v)
 }
