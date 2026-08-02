@@ -203,6 +203,13 @@ type Options struct {
 	K             int     // neighbors per doc to consider as candidates (default 5)
 	MinConfidence float64 // edges below this are dropped (default 0.5)
 	EnsureKNN     bool    // (re)build the kNN geometry first, so candidates exist
+
+	// Partition, when set, names a metadata field documents must share to be
+	// paired at all (e.g. "repo"). Without it a heterogeneous corpus produces
+	// relations between documents from unrelated projects — claims that cannot
+	// be true. Only meaningful together with EnsureKNN, which builds the
+	// geometry the candidates come from.
+	Partition string
 	Limit         int     // stop after classifying this many pairs (0 = no cap)
 	Now           func() int64
 

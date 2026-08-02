@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased — partition-scoped kNN candidates
+
+`BuildKNNEdgesPartitioned(db, k, field)` restricts the L1 geometry to pairs
+sharing a metadata field, exposed as `digest --partition repo` on both binaries.
+
+This is a **correctness** fix, not an optimization. Measured on a transcript
+corpus holding two unrelated projects, the digester classified 159 cross-repo
+pairs as `supersedes` against 45 within a repo — an ordering claim between
+projects that never knew about each other, which cannot be true and would
+demote correct documents at query time. With `--partition repo` the same corpus
+produced **zero** cross-repo candidate edges.
+
+It does **not** meaningfully reduce cost, contrary to the expectation that
+prompted it: candidates are k per document, so restricting the neighbor pool
+changes which neighbors get chosen, not how many pairs exist. Measured 9738
+pairs partitioned against 9764 unpartitioned — 0.3%. Cutting digest cost means
+fewer documents or a smaller k.
+
+Documents whose metadata lacks the field fall into one shared partition rather
+than being dropped, so an un-annotated corpus still gets a geometry.
+
 ## Unreleased — digest progress
 
 A digest pass is the longest-running operation in the tool — thousands of LLM

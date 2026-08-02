@@ -201,6 +201,7 @@ func runDigest(dbPath string, args []string) {
 	minConf := fs.Float64("min-confidence", 0.5, "drop proposed edges below this confidence")
 	limit := fs.Int("limit", 0, "stop after classifying this many pairs (0 = all)")
 	rebuildKNN := fs.Bool("rebuild-knn", true, "rebuild the kNN geometry before digesting")
+	partition := fs.String("partition", "", "only pair documents sharing this metadata field (e.g. repo) — keeps a mixed corpus from relating unrelated projects")
 	jsonOut := fs.Bool("json", false, "output JSON")
 	fs.Parse(args)
 
@@ -219,7 +220,7 @@ func runDigest(dbPath string, args []string) {
 		fmt.Fprintf(os.Stderr, "digesting with %s (k=%d, min-confidence=%.2f)…\n", *model, *k, *minConf)
 	}
 	rep, err := digest.Run(context.Background(), db, client, digest.Options{
-		K: *k, MinConfidence: *minConf, EnsureKNN: *rebuildKNN, Limit: *limit,
+		K: *k, MinConfidence: *minConf, EnsureKNN: *rebuildKNN, Limit: *limit, Partition: *partition,
 		Progress: cliutil.ProgressLine(os.Stderr, "digesting", "pairs", *jsonOut),
 	})
 	if err != nil {
@@ -887,7 +888,7 @@ Usage:
   distill [--db <path>] count  [--json]
   distill [--db <path>] config [--chunk-size --chunk-overlap --type --author --strip-runes]   (per-corpus ingest defaults; no flags = print; add flags override)
   distill [--db <path>] eval   --golden <set.json>       [--mode fts|vec|hybrid] [--embed-model <m>] [--json]   (retrieval regression: hit@k + MRR)
-  distill [--db <path>] digest --model <ollama-model>    [--k N] [--min-confidence F] [--limit N] [--rebuild-knn] [--json]   (L2 typed graph)
+  distill [--db <path>] digest --model <ollama-model>    [--k N] [--min-confidence F] [--limit N] [--rebuild-knn] [--partition <meta-field>] [--json]   (L2 typed graph)
   distill [--db <path>] graph  <SLUG>                    [--limit N] [--json]   (typed relations of one doc)
 
 Default --db: .knowledge/docs.sqlite

@@ -74,7 +74,7 @@ func Run(ctx context.Context, db *sql.DB, c Classifier, opts Options) (Report, e
 		return rep, errDisabled
 	}
 	if opts.EnsureKNN {
-		if _, err := knowledge.BuildKNNEdges(db, opts.K); err != nil {
+		if _, err := knowledge.BuildKNNEdgesPartitioned(db, opts.K, opts.Partition); err != nil {
 			return rep, err
 		}
 	}
