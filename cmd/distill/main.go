@@ -561,6 +561,10 @@ func runSearch(dbPath string, args []string) {
 	filterType := fs.String("filter-type", "", "pre-filter by document type before vector or regex search")
 	limit := fs.Int("limit", 10, "maximum results")
 	prefix := fs.Bool("prefix", true, "auto-append wildcard to FTS tokens (e.g. call → call*)")
+	clarify := fs.Int("clarify", 0, "cross-check the top N hits with an LLM for contradictions/supersession (needs --clarify-model); nothing is stored")
+	clarifyModel := fs.String("clarify-model", "", "Ollama generate model for --clarify (e.g. gemma4:12b)")
+	llmURL := fs.String("llm-url", llm.DefaultURL, "generate endpoint for --clarify")
+	clarifyGap := fs.Int64("clarify-gap", 2, "skip --clarify pairs whose ids are closer than this; consecutive chunks of one passage differ in detail and read as contradictions (1 = check every pair)")
 	expand := fs.Int("expand", 0, "expand each query token into the corpus's own vocabulary forms, N per token (0 = off); prints what it expanded to")
 	// Stage-1 facet filters + ranking signals; all optional, zero = off.
 	topic := fs.String("topic", "", "scope to a topic facet")
@@ -641,7 +645,34 @@ func runSearch(dbPath string, args []string) {
 	if err != nil {
 		fatalf("search: %v", err)
 	}
-	printResultsWithExpansion(results, expansions, *jsonOut)
+	// Clarification runs after ranking, over the hits themselves: the pair count
+	// is bounded by what was actually returned, so the cost is known before it is
+	// paid — unlike a full digest pass, which classifies the corpus before any
+	// question exists. Findings are printed, never written to the database.
+	var conflicts []digest.Conflict
+	if *clarify > 0 && len(results) > 1 {
+		if *clarifyModel == "" {
+			fatalf("--clarify needs --clarify-model (e.g. --clarify-model gemma4:12b)")
+		}
+		docs := make([]knowledge.Doc, 0, len(results))
+		for _, r := range results {
+			docs = append(docs, r.Doc)
+		}
+		checker := digest.LLMConflictChecker{Client: llm.New(*llmURL, *clarifyModel)}
+		conflicts, err = digest.Clarify(context.Background(), checker, docs, digest.ClarifyOpts{
+			MaxDocs:  *clarify,
+			MinIDGap: *clarifyGap,
+			Progress: cliutil.ProgressLine(os.Stderr, "clarifying", "pairs", *jsonOut),
+		})
+		if err != nil {
+			fatalf("clarify: %v", err)
+		}
+		if !*jsonOut {
+			printConflicts(conflicts)
+		}
+	}
+
+	printSearchOutput(results, expansions, conflicts, *jsonOut)
 }
 
 // runSuggest is the vocabulary front-door for the local knowledge base: it
@@ -914,7 +945,7 @@ Usage:
   distill [--db <path>] add    --title <t> --content <c> [--type <t>] [--meta <json>] [--embedding <floats> | --embed-model <m>] [--json]
   distill [--db <path>] add    --file <path.txt|md|pdf>  [--type <t>] [--chunk-size N] [--chunk-overlap N] [--embed-model <m>] [--json]
   distill [--db <path>] add    --url  <https://...>      [--type <t>] [--chunk-size N] [--max-pages N] [--embed-model <m>] [--json]
-  distill [--db <path>] search --query <q>               [--embedding <floats> | --embed-model <m>] [--mode fts|vec|hybrid|regex] [--expand N] [--filter-type --topic --role] [--recency-window --recency-weight --priority-weight --pinned-boost --role-affinity --exclude-superseded] [--limit N] [--json]
+  distill [--db <path>] search --query <q>               [--embedding <floats> | --embed-model <m>] [--mode fts|vec|hybrid|regex] [--expand N] [--clarify N --clarify-model <m> --clarify-gap N] [--filter-type --topic --role] [--recency-window --recency-weight --priority-weight --pinned-boost --role-affinity --exclude-superseded] [--limit N] [--json]
   distill [--db <path>] suggest --prefix <p>              [--relative-to <type>] [--numbers] [--limit N] [--json]   (FTS vocabulary + IDF; pure-digit tokens filtered unless --numbers)
   distill [--db <path>] count  [--json]
   distill [--db <path>] config [--chunk-size --chunk-overlap --type --author --strip-runes]   (per-corpus ingest defaults; no flags = print; add flags override)
@@ -967,15 +998,37 @@ func printExpansion(exps []knowledge.Expansion) {
 // the expansion so a machine caller can see the same thing a human does. The
 // bare-array JSON shape is preserved when no expansion happened, so existing
 // consumers are unaffected by a flag they don't pass.
-func printResultsWithExpansion(results []knowledge.Result, exps []knowledge.Expansion, asJSON bool) {
-	if !asJSON || len(exps) == 0 {
+// printConflicts renders what the clarification found. Silence is a real
+// answer here — "no conflicts among these hits" is the expected outcome, and
+// saying so is more useful than printing nothing.
+func printConflicts(cs []digest.Conflict) {
+	if len(cs) == 0 {
+		fmt.Fprintln(os.Stderr, "# clarify: no contradiction or supersession among these hits")
+		return
+	}
+	fmt.Fprintf(os.Stderr, "# clarify: %d finding(s) — proposed, not stored\n", len(cs))
+	for _, c := range cs {
+		fmt.Fprintf(os.Stderr, "  %s %s %s  (%.2f)\n", c.ASlug, c.Kind, c.BSlug, c.Confidence)
+		fmt.Fprintf(os.Stderr, "      %q\n", cliutil.Truncate(c.Rationale, 140))
+	}
+}
+
+// printSearchOutput prints the hits, wrapping them with whatever diagnostics
+// this invocation produced. The bare-array JSON shape is preserved when no
+// optional flag was passed, so existing consumers are unaffected.
+func printSearchOutput(results []knowledge.Result, exps []knowledge.Expansion, cs []digest.Conflict, asJSON bool) {
+	if !asJSON || (len(exps) == 0 && cs == nil) {
 		printResults(results, asJSON)
 		return
 	}
-	encodeIndented(map[string]any{
-		"expansion": exps,
-		"results":   resultsJSON(results),
-	})
+	out := map[string]any{"results": resultsJSON(results)}
+	if len(exps) > 0 {
+		out["expansion"] = exps
+	}
+	if cs != nil {
+		out["conflicts"] = cs
+	}
+	encodeIndented(out)
 }
 
 // encodeIndented writes v as indented JSON to stdout — the single place the
