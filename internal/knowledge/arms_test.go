@@ -93,3 +93,38 @@ func TestExpandedFTSQueryMode_DropsNoiseUnderOr(t *testing.T) {
 		t.Errorf("MatchAll query dropped the constraining token: %q", all)
 	}
 }
+
+// TestSearchArms_EmptyQueryAfterDropping covers a crash found by asking a plain
+// question about a place the corpus spells differently. Every token was dropped
+// — absent from the corpus, or too common to OR — the MATCH expression came out
+// empty, and FTS5 failed the whole search with a syntax error rather than
+// finding nothing. An empty query is an ordinary outcome, not a caller error.
+func TestSearchArms_EmptyQueryAfterDropping(t *testing.T) {
+	db := seedExpandCorpus(t)
+	res, err := SearchArms(db, ArmsOpts{Query: "квазистеллар зурбаган", Limit: 5, Expand: 6})
+	if err != nil {
+		t.Fatalf("an all-absent query must not fail the search: %v", err)
+	}
+	fts := res.Arms[0]
+	if len(fts.Hits) != 0 {
+		t.Errorf("nothing should match, got %+v", fts.Hits)
+	}
+	if fts.Note == "" {
+		t.Error("the arm must say why it is empty; silence reads as 'searched and found nothing'")
+	}
+}
+
+// TestSearchFTS_EmptyQueryReturnsNothing pins the same guard at the single choke
+// point every caller goes through.
+func TestSearchFTS_EmptyQueryReturnsNothing(t *testing.T) {
+	db := seedExpandCorpus(t)
+	for _, q := range []string{"", "   "} {
+		got, err := SearchFTS(db, q, 5, false)
+		if err != nil {
+			t.Errorf("SearchFTS(%q) errored: %v", q, err)
+		}
+		if len(got) != 0 {
+			t.Errorf("SearchFTS(%q) returned %d hits", q, len(got))
+		}
+	}
+}

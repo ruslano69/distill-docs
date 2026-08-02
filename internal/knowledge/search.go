@@ -129,6 +129,15 @@ func SearchFTS(db *sql.DB, query string, limit int, prefix bool) ([]Result, erro
 // supersedes) the Search re-scoring layer needs.
 func searchFTSFiltered(db *sql.DB, query string, limit int, prefix bool, f Filter) ([]Result, error) {
 	ftsQuery := BuildFTSQuery(query, prefix)
+	// An empty MATCH is a syntax error, not an empty result. It is reachable
+	// whenever every token of a question is dropped — absent from the corpus, or
+	// too common to be worth OR-ing — which is an ordinary outcome, not a bug in
+	// the caller. Observed on a query naming a place the corpus spells
+	// differently: nothing was left to search for, and FTS5 failed the whole
+	// search instead of finding nothing.
+	if strings.TrimSpace(ftsQuery) == "" {
+		return nil, nil
+	}
 	q := `
 		SELECT d.id, d.title, d.content, d.type, d.created_at, d.metadata,
 		       COALESCE(d.author,''), COALESCE(d.role_tags,''), COALESCE(d.source_version,''),

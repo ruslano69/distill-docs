@@ -3,6 +3,7 @@ package knowledge
 import (
 	"database/sql"
 	"sort"
+	"strings"
 )
 
 // Arms retrieval answers a question the fused ranking cannot: *which* instrument
@@ -101,14 +102,20 @@ func SearchArms(db *sql.DB, o ArmsOpts) (ArmsResult, error) {
 	}
 
 	if o.Query != "" {
-		hits, err := SearchFTS(db, ftsQuery, o.Limit, false)
-		if err != nil {
-			return out, err
+		arm := Arm{Name: "fts", Query: ftsQuery}
+		if strings.TrimSpace(ftsQuery) == "" {
+			// Every token was dropped. Saying so is the useful answer: it tells the
+			// caller the corpus does not contain the words they used, which is a
+			// different situation from "searched and found nothing".
+			arm.Note = "no token of this query exists in the corpus (see vocabulary); nothing to match on"
+		} else {
+			hits, err := SearchFTS(db, ftsQuery, o.Limit, false)
+			if err != nil {
+				return out, err
+			}
+			arm.Hits = toArmHits(foldAdjacent(hits, o.FoldAdjacent), o.PreviewRunes, func(r Result) float64 { return r.FTSRank })
 		}
-		out.Arms = append(out.Arms, Arm{
-			Name: "fts", Query: ftsQuery,
-			Hits: toArmHits(foldAdjacent(hits, o.FoldAdjacent), o.PreviewRunes, func(r Result) float64 { return r.FTSRank }),
-		})
+		out.Arms = append(out.Arms, arm)
 	}
 
 	vec := Arm{Name: "vec"}
